@@ -128,6 +128,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc func reloadDocument(_ sender: Any?) {
+        keyController?.reloadCurrentDocument(sender)
+    }
+
     @objc func openSideBySide(_ sender: Any?) {
         keyController?.openSideBySide(sender)
     }
@@ -361,6 +365,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         populateRecentDocumentsMenu(openRecentMenu)
         openRecentItem.submenu = openRecentMenu
         fileMenu.addItem(openRecentItem)
+
+        fileMenu.addItem(.separator())
+        let reloadItem = NSMenuItem(title: "Reload Document", action: #selector(reloadDocument(_:)), keyEquivalent: "r")
+        reloadItem.target = self
+        fileMenu.addItem(reloadItem)
 
         fileMenu.addItem(.separator())
         fileMenu.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
@@ -632,6 +641,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rememberItem.state = AppSettings.shared.isRememberPageEnabled ? .on : .off
         menu.addItem(rememberItem)
 
+        // Auto-reload toggle
+        let autoReloadItem = NSMenuItem(title: "Automatically Reload Changed Documents", action: #selector(toggleSettingsAutoReload(_:)), keyEquivalent: "")
+        autoReloadItem.target = self
+        autoReloadItem.state = AppSettings.shared.isAutoReloadEnabled ? .on : .off
+        menu.addItem(autoReloadItem)
+
         menu.addItem(.separator())
 
         // TeX Editor Submenu
@@ -729,6 +744,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DocumentHistoryStore.clearHistory()
         }
     }
+
+    @objc func toggleSettingsAutoReload(_ sender: Any?) {
+        AppSettings.shared.isAutoReloadEnabled.toggle()
+    }
 }
 
 extension AppDelegate: NSMenuDelegate {
@@ -743,6 +762,9 @@ extension AppDelegate: NSMenuDelegate {
 
 extension AppDelegate: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(reloadDocument(_:)) {
+            return keyController?.currentURL != nil
+        }
         if menuItem.action == #selector(setSinglePageMode(_:)) {
             let isTwo = keyController?.isTwoPageView ?? false
             menuItem.state = isTwo ? .off : .on

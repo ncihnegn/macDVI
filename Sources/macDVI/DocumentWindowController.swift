@@ -161,6 +161,14 @@ final class DocumentWindowController: NSWindowController {
             let fileName = URL(fileURLWithPath: result.file).lastPathComponent
             self?.statusField.stringValue = "SyncTeX → \(fileName):\(result.line):\(result.column)"
         }
+
+        pane.onDocumentReloaded = { [weak self] reloadedPane in
+            guard let self else { return }
+            self.updateStatusForCurrentDocument()
+            if let name = reloadedPane.currentURL?.lastPathComponent {
+                self.statusField.stringValue += "  •  Reloaded \(name)"
+            }
+        }
     }
 
     func updatePaneFocus(activePane: DocumentPane? = nil) {
@@ -271,6 +279,12 @@ final class DocumentWindowController: NSWindowController {
         panel.beginSheetModal(for: window!) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             self?.openDocument(url: url)
+        }
+    }
+
+    @objc func reloadCurrentDocument(_ sender: Any? = nil) {
+        focusedPane.reload(isAutomatic: false) { [weak self] _ in
+            self?.updateStatusForCurrentDocument()
         }
     }
 
@@ -874,6 +888,9 @@ final class DocumentWindowController: NSWindowController {
 
 extension DocumentWindowController: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(reloadCurrentDocument(_:)) {
+            return currentURL != nil
+        }
         if menuItem.action == #selector(setSinglePageMode(_:)) {
             menuItem.state = isTwoPageView ? .off : .on
             return currentURL != nil
@@ -918,7 +935,7 @@ extension DocumentWindowController: NSMenuItemValidation {
 
 extension DocumentWindowController: NSToolbarDelegate {
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.openDocument, .openSideBySide, .syncLock, .goToPage, .pageViewMode, .search, .flexibleSpace, .zoomOut, .actualSize, .fitWidth, .fitHeight, .zoomIn, .zoomToFit]
+        [.openDocument, .reloadDocument, .openSideBySide, .syncLock, .goToPage, .pageViewMode, .search, .flexibleSpace, .zoomOut, .actualSize, .fitWidth, .fitHeight, .zoomIn, .zoomToFit]
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -940,6 +957,12 @@ extension DocumentWindowController: NSToolbarDelegate {
             item.toolTip = "Open a DVI, XDV, PostScript, or PDF file"
             item.image = NSImage(systemSymbolName: "doc.badge.plus", accessibilityDescription: "Open")
             item.action = #selector(openDocument(_:))
+        case .reloadDocument:
+            item.label = "Reload"
+            item.paletteLabel = "Reload Document"
+            item.toolTip = "Reload document from disk (⌘R)"
+            item.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Reload")
+            item.action = #selector(reloadCurrentDocument(_:))
         case .openSideBySide:
             item.label = "Side by Side"
             item.paletteLabel = "Open Side by Side"
@@ -1028,6 +1051,9 @@ extension DocumentWindowController: NSToolbarDelegate {
 
 extension DocumentWindowController: NSToolbarItemValidation {
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        if item.itemIdentifier == .reloadDocument {
+            return currentURL != nil
+        }
         if item.itemIdentifier == .syncLock {
             item.label = isSyncLocked ? "Unlock Sync" : "Lock Sync"
             item.paletteLabel = "Lock / Unlock Sync"
@@ -1052,6 +1078,7 @@ extension DocumentWindowController: NSWindowDelegate {
 
 extension NSToolbarItem.Identifier {
     static let openDocument = NSToolbarItem.Identifier("macDVI.toolbar.open")
+    static let reloadDocument = NSToolbarItem.Identifier("macDVI.toolbar.reload")
     static let openSideBySide = NSToolbarItem.Identifier("macDVI.toolbar.openSideBySide")
     static let syncLock = NSToolbarItem.Identifier("macDVI.toolbar.syncLock")
     static let goToPage = NSToolbarItem.Identifier("macDVI.toolbar.goToPage")

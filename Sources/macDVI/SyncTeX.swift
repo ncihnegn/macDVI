@@ -321,6 +321,10 @@ final class SyncTeXService {
         return parser
     }
 
+    func invalidate(for documentURL: URL) {
+        cache.removeValue(forKey: documentURL)
+    }
+
     func locateSyncTeXFile(for documentURL: URL) -> URL? {
         let dir = documentURL.deletingLastPathComponent()
         let baseName = documentURL.deletingPathExtension().lastPathComponent

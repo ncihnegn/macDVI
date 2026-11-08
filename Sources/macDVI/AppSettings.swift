@@ -38,6 +38,7 @@ final class AppSettings {
         static let twoPageView = "macDVI.twoPageViewEnabled"
         static let autoScales = "macDVI.autoScalesEnabled"
         static let rememberPage = "macDVI.rememberLastViewedPage"
+        static let autoReload = "macDVI.autoReloadEnabled"
         static let selectedEditor = "macDVI.selectedEditor"
         static let customEditorCommand = "macDVI.customEditorCommand"
         static let highlightColor = "macDVI.synctexHighlightColor"
@@ -47,6 +48,7 @@ final class AppSettings {
     init() {
         UserDefaults.standard.register(defaults: [
             Keys.rememberPage: true,
+            Keys.autoReload: true,
             Keys.selectedEditor: TeXEditorChoice.auto.rawValue,
             Keys.customEditorCommand: "",
             Keys.highlightColor: SyncTeXHighlightColor.blue.rawValue,
@@ -74,6 +76,19 @@ final class AppSettings {
         get { UserDefaults.standard.bool(forKey: Keys.rememberPage) }
         set {
             UserDefaults.standard.set(newValue, forKey: Keys.rememberPage)
+            postChange()
+        }
+    }
+
+    var isAutoReloadEnabled: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: Keys.autoReload) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: Keys.autoReload)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Keys.autoReload)
             postChange()
         }
     }

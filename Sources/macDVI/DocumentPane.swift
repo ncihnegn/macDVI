@@ -120,14 +120,27 @@ final class DocumentPane: NSObject {
     var onPageChange: ((DocumentPane) -> Void)?
     var onScaleChange: ((DocumentPane) -> Void)?
     var onSyncTeXBackward: ((SyncTeXResult) -> Void)?
+    var onDocumentReloaded: ((DocumentPane) -> Void)?
+
+    private(set) var fileWatcher: DocumentFileWatcher?
+    private(set) var isReloading = false
 
     override init() {
         super.init()
         setupViews()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppSettingsDidChange),
+            name: .appSettingsDidChange,
+            object: nil
+        )
     }
 
     deinit {
+        stopFileWatcher()
         cleanUpObservers()
+        NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: contentContainer)
+        NotificationCenter.default.removeObserver(self)
     }
 
     private func setupViews() {
@@ -296,7 +309,36 @@ final class DocumentPane: NSObject {
         onClose?()
     }
 
+    @objc private func handleAppSettingsDidChange() {
+        if AppSettings.shared.isAutoReloadEnabled {
+            if fileWatcher == nil, let url = currentURL {
+                setupFileWatcher(for: url)
+            }
+        } else {
+            stopFileWatcher()
+        }
+    }
+
+    func setupFileWatcher(for url: URL) {
+        stopFileWatcher()
+        guard AppSettings.shared.isAutoReloadEnabled else { return }
+        let watcher = DocumentFileWatcher(url: url)
+        watcher.onChange = { [weak self] in
+            guard let self else { return }
+            guard let currentURL = self.currentURL, currentURL.matchesDocumentURL(url) else { return }
+            self.reload(isAutomatic: true)
+        }
+        watcher.start()
+        self.fileWatcher = watcher
+    }
+
+    func stopFileWatcher() {
+        fileWatcher?.stop()
+        fileWatcher = nil
+    }
+
     func load(url: URL, completion: @escaping (Result<DVIDocumentLoadResult, Error>) -> Void) {
+        stopFileWatcher()
         saveCurrentPage()
         currentURL = url
         dviSearchEngine.clearCache()
@@ -319,10 +361,131 @@ final class DocumentPane: NSObject {
                     if self.isFindBarVisible && !self.searchQuery.isEmpty {
                         self.performSearch(query: self.searchQuery, caseSensitive: self.isCaseSensitive)
                     }
+                    self.setupFileWatcher(for: url)
                     completion(.success(loadResult))
                 case .failure(let error):
                     self.showError(error)
                     completion(.failure(error))
+                }
+            }
+        }
+    }
+
+    func reload(isAutomatic: Bool = false, completion: ((Result<DVIDocumentLoadResult, Error>) -> Void)? = nil) {
+        guard let url = currentURL else {
+            let error = DVIDocumentLoadError(
+                message: "No document is currently open to reload.",
+                nativeMessage: "No document open",
+                conversionMessage: "No document open"
+            )
+            completion?(.failure(error))
+            return
+        }
+
+        guard !isReloading else {
+            let error = DVIDocumentLoadError(
+                message: "A reload operation is already in progress.",
+                nativeMessage: "Reload in progress",
+                conversionMessage: "Reload in progress"
+            )
+            completion?(.failure(error))
+            return
+        }
+
+        isReloading = true
+        let savedPosition = continuousPosition
+        let savedPage = currentPageIndex
+        let savedZoom = zoomFactor
+        let savedQuery = searchQuery
+        let savedCase = isCaseSensitive
+        let wasFindVisible = isFindBarVisible
+
+        if !isAutomatic {
+            showLoading(message: "Reloading \(url.lastPathComponent)...")
+        }
+
+        attemptReload(
+            url: url,
+            isAutomatic: isAutomatic,
+            remainingRetries: isAutomatic ? 3 : 0,
+            retryDelay: 0.25
+        ) { [weak self] result in
+            guard let self else { return }
+            self.isReloading = false
+
+            switch result {
+            case .success(let loadResult):
+                self.fileWatcher?.updateSnapshot()
+                SyncTeXService.shared.invalidate(for: url)
+                self.dviSearchEngine.clearCache()
+
+                switch loadResult {
+                case .pdf(let conversion):
+                    self.showPDF(
+                        url: conversion.pdfURL,
+                        originalURL: url,
+                        initialPosition: savedPosition,
+                        initialPage: savedPage,
+                        initialZoom: savedZoom
+                    )
+                case .native(let document):
+                    self.showNative(
+                        document: document,
+                        initialPosition: savedPosition,
+                        initialPage: savedPage,
+                        initialZoom: savedZoom
+                    )
+                }
+
+                self.updateBadge()
+
+                if wasFindVisible && !savedQuery.isEmpty {
+                    self.performSearch(query: savedQuery, caseSensitive: savedCase)
+                }
+
+                self.onPageChange?(self)
+                self.onScaleChange?(self)
+                self.onDocumentReloaded?(self)
+                completion?(.success(loadResult))
+
+            case .failure(let error):
+                if !isAutomatic {
+                    self.showError(error)
+                }
+                completion?(.failure(error))
+            }
+        }
+    }
+
+    private func attemptReload(
+        url: URL,
+        isAutomatic: Bool,
+        remainingRetries: Int,
+        retryDelay: TimeInterval,
+        completion: @escaping (Result<DVIDocumentLoadResult, Error>) -> Void
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try DVIDocumentLoader.load(url: url) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let loadResult):
+                    completion(.success(loadResult))
+                case .failure(let error):
+                    if isAutomatic && remainingRetries > 0 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + retryDelay) { [weak self] in
+                            guard let self, self.isReloading else { return }
+                            self.attemptReload(
+                                url: url,
+                                isAutomatic: isAutomatic,
+                                remainingRetries: remainingRetries - 1,
+                                retryDelay: retryDelay,
+                                completion: completion
+                            )
+                        }
+                    } else {
+                        completion(.failure(error))
+                    }
                 }
             }
         }
@@ -366,7 +529,13 @@ final class DocumentPane: NSObject {
         ])
     }
 
-    private func showPDF(url: URL, originalURL: URL) {
+    private func showPDF(
+        url: URL,
+        originalURL: URL,
+        initialPosition: Double? = nil,
+        initialPage: Int? = nil,
+        initialZoom: CGFloat? = nil
+    ) {
         cleanUpObservers()
         let pv = MacDVIPDFView()
         self.pdfView = pv
@@ -424,6 +593,9 @@ final class DocumentPane: NSObject {
             applyPDFZoomToFitHeight(pv)
         } else {
             pv.autoScales = false
+            if let zoom = initialZoom, zoom > 0 {
+                pv.scaleFactor = zoom
+            }
         }
         pv.displayMode = isTwoPageView ? .twoUpContinuous : .singlePageContinuous
         pv.displaysAsBook = false
@@ -436,14 +608,29 @@ final class DocumentPane: NSObject {
         pinToContainer(pv)
 
         let targetIndex: Int
-        if let saved = DocumentHistoryStore.lastViewedPage(for: originalURL),
+        if let initialPage, initialPage >= 0, let count = document?.pageCount, initialPage < count {
+            targetIndex = initialPage
+        } else if let saved = DocumentHistoryStore.lastViewedPage(for: originalURL),
            let count = document?.pageCount, saved >= 0 && saved < count {
             targetIndex = saved
         } else {
             targetIndex = 0
         }
 
-        if let targetPage = document?.page(at: targetIndex) {
+        if let pos = initialPosition {
+            isRestoringPage = true
+            scrollToContinuousPosition(pos)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.scrollToContinuousPosition(pos)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.isRestoringPage = false
+                    self.navigationHistory.clear()
+                    self.navigationHistory.record(pageNumber: self.currentPageNumber)
+                }
+            }
+        } else if let targetPage = document?.page(at: targetIndex) {
             isRestoringPage = true
             positionPDFViewAtTop(pv, page: targetPage)
             DispatchQueue.main.async { [weak self, weak pv] in
@@ -496,7 +683,12 @@ final class DocumentPane: NSObject {
         }
     }
 
-    private func showNative(document: DVIDocument) {
+    private func showNative(
+        document: DVIDocument,
+        initialPosition: Double? = nil,
+        initialPage: Int? = nil,
+        initialZoom: CGFloat? = nil
+    ) {
         cleanUpObservers()
         self.pdfView = nil
 
@@ -525,25 +717,45 @@ final class DocumentPane: NSObject {
         replaceContent(with: sv)
         pinToContainer(sv)
         dv.autoScaleMode = autoScaleMode
+        if autoScaleMode == .none, let zoom = initialZoom, zoom > 0 {
+            dv.zoom = zoom
+        }
 
         let targetIndex: Int
-        if let saved = DocumentHistoryStore.lastViewedPage(for: document.url),
+        if let initialPage, initialPage >= 0, initialPage < document.pages.count {
+            targetIndex = initialPage
+        } else if let saved = DocumentHistoryStore.lastViewedPage(for: document.url),
            saved >= 0 && saved < document.pages.count {
             targetIndex = saved
         } else {
             targetIndex = 0
         }
 
-        isRestoringPage = true
-        dv.scrollToPage(index: targetIndex)
-        DispatchQueue.main.async { [weak self, weak dv] in
-            guard let self, let dv else { return }
-            dv.scrollToPage(index: targetIndex)
+        if let pos = initialPosition {
+            isRestoringPage = true
+            scrollToContinuousPosition(pos)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.isRestoringPage = false
-                self.navigationHistory.clear()
-                self.navigationHistory.record(pageNumber: targetIndex + 1)
+                self.scrollToContinuousPosition(pos)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.isRestoringPage = false
+                    self.navigationHistory.clear()
+                    self.navigationHistory.record(pageNumber: self.currentPageNumber)
+                }
+            }
+        } else {
+            isRestoringPage = true
+            dv.scrollToPage(index: targetIndex)
+            DispatchQueue.main.async { [weak self, weak dv] in
+                guard let self, let dv else { return }
+                dv.scrollToPage(index: targetIndex)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.isRestoringPage = false
+                    self.navigationHistory.clear()
+                    self.navigationHistory.record(pageNumber: targetIndex + 1)
+                }
             }
         }
 
@@ -589,7 +801,6 @@ final class DocumentPane: NSObject {
     }
 
     func cleanUpObservers() {
-        NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: contentContainer)
         pageSettleTimer?.invalidate()
         pageSettleTimer = nil
         if let o = pdfPageChangeObserver {

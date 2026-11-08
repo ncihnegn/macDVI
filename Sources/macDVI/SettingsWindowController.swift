@@ -8,6 +8,7 @@ final class SettingsWindowController: NSWindowController {
     private let pageViewPopup = NSPopUpButton()
     private let autoScalesCheckbox = NSButton(checkboxWithTitle: "Auto-scale documents to window width", target: nil, action: nil)
     private let rememberPageCheckbox = NSButton(checkboxWithTitle: "Remember last viewed page per document", target: nil, action: nil)
+    private let autoReloadCheckbox = NSButton(checkboxWithTitle: "Automatically reload documents when changed on disk", target: nil, action: nil)
     private let clearHistoryButton = NSButton(title: "Clear Reading History…", target: nil, action: nil)
 
     // SyncTeX Controls
@@ -95,6 +96,10 @@ final class SettingsWindowController: NSWindowController {
         rememberPageCheckbox.target = self
         rememberPageCheckbox.action = #selector(rememberPageToggled(_:))
 
+        autoReloadCheckbox.translatesAutoresizingMaskIntoConstraints = false
+        autoReloadCheckbox.target = self
+        autoReloadCheckbox.action = #selector(autoReloadToggled(_:))
+
         clearHistoryButton.translatesAutoresizingMaskIntoConstraints = false
         clearHistoryButton.target = self
         clearHistoryButton.action = #selector(clearHistoryClicked(_:))
@@ -103,6 +108,7 @@ final class SettingsWindowController: NSWindowController {
         container.addSubview(pageViewPopup)
         container.addSubview(autoScalesCheckbox)
         container.addSubview(rememberPageCheckbox)
+        container.addSubview(autoReloadCheckbox)
         container.addSubview(clearHistoryButton)
 
         NSLayoutConstraint.activate([
@@ -121,7 +127,11 @@ final class SettingsWindowController: NSWindowController {
             rememberPageCheckbox.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 20),
             rememberPageCheckbox.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -20),
 
-            clearHistoryButton.topAnchor.constraint(equalTo: rememberPageCheckbox.bottomAnchor, constant: 24),
+            autoReloadCheckbox.topAnchor.constraint(equalTo: rememberPageCheckbox.bottomAnchor, constant: 16),
+            autoReloadCheckbox.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 20),
+            autoReloadCheckbox.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -20),
+
+            clearHistoryButton.topAnchor.constraint(equalTo: autoReloadCheckbox.bottomAnchor, constant: 24),
             clearHistoryButton.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 20)
         ])
     }
@@ -222,6 +232,7 @@ final class SettingsWindowController: NSWindowController {
         pageViewPopup.selectItem(at: settings.isTwoPageViewEnabled ? 1 : 0)
         autoScalesCheckbox.state = settings.isAutoScalesEnabled ? .on : .off
         rememberPageCheckbox.state = settings.isRememberPageEnabled ? .on : .off
+        autoReloadCheckbox.state = settings.isAutoReloadEnabled ? .on : .off
 
         editorPopup.selectItem(withTitle: settings.selectedEditor.rawValue)
         customEditorField.stringValue = settings.customEditorCommand
@@ -260,6 +271,10 @@ final class SettingsWindowController: NSWindowController {
 
     @objc private func rememberPageToggled(_ sender: NSButton) {
         AppSettings.shared.isRememberPageEnabled = (sender.state == .on)
+    }
+
+    @objc private func autoReloadToggled(_ sender: NSButton) {
+        AppSettings.shared.isAutoReloadEnabled = (sender.state == .on)
     }
 
     @objc private func clearHistoryClicked(_ sender: NSButton) {

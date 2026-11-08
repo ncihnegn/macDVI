@@ -67,6 +67,12 @@ final class SettingsMenuTests: XCTestCase {
         XCTAssertEqual(settings.isRememberPageEnabled, !originalRemember)
         settings.isRememberPageEnabled = originalRemember
 
+        // Test auto reload setting
+        let originalAutoReload = settings.isAutoReloadEnabled
+        settings.isAutoReloadEnabled = !originalAutoReload
+        XCTAssertEqual(settings.isAutoReloadEnabled, !originalAutoReload)
+        settings.isAutoReloadEnabled = originalAutoReload
+
         // Test editor choice
         let originalEditor = settings.selectedEditor
         settings.selectedEditor = .cursor
