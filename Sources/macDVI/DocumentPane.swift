@@ -182,6 +182,7 @@ final class DocumentPane: NSObject {
         syncButton.bezelStyle = .roundRect
         syncButton.controlSize = .small
         syncButton.font = .systemFont(ofSize: 11, weight: .medium)
+        syncButton.imagePosition = .noImage
         syncButton.target = self
         syncButton.action = #selector(syncButtonClicked)
         syncButton.isHidden = true
@@ -370,15 +371,15 @@ final class DocumentPane: NSObject {
     }
 
     func setSyncState(isLocked: Bool, offsetText: String?) {
+        syncButton.image = nil
+        syncButton.imagePosition = .noImage
         if isLocked {
             let offsetSuffix = (offsetText != nil && !offsetText!.isEmpty) ? " (\(offsetText!))" : ""
             syncButton.title = "🔒 In Sync\(offsetSuffix)"
-            syncButton.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: "Locked")
             syncButton.contentTintColor = .systemGreen
             syncButton.toolTip = "Sync is locked\(offsetSuffix). Click to unlock and manually align pages (⌥⌘S)"
         } else {
             syncButton.title = "🔓 Lock Sync"
-            syncButton.image = NSImage(systemSymbolName: "lock.open", accessibilityDescription: "Unlocked")
             syncButton.contentTintColor = .systemBlue
             syncButton.toolTip = "Align pages manually, then click here to lock sync (⌥⌘S)"
         }

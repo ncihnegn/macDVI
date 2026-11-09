@@ -244,4 +244,17 @@ final class MissingFontTests: XCTestCase {
         XCTAssertTrue(statusField?.stringValue.contains("nonexistentcmr") == true)
         XCTAssertTrue(statusField?.toolTip?.contains("nonexistentcmr") == true)
     }
+
+    func testSyncButtonHasNoOverlappingLockImage() {
+        let pane = DocumentPane()
+        pane.setSyncState(isLocked: true, offsetText: nil)
+        XCTAssertNil(pane.syncButton.image, "syncButton.image must be nil to avoid overlapping lock icon")
+        XCTAssertEqual(pane.syncButton.imagePosition, .noImage)
+        XCTAssertTrue(pane.syncButton.title.contains("In Sync"))
+
+        pane.setSyncState(isLocked: false, offsetText: nil)
+        XCTAssertNil(pane.syncButton.image, "syncButton.image must be nil to avoid overlapping lock icon")
+        XCTAssertEqual(pane.syncButton.imagePosition, .noImage)
+        XCTAssertTrue(pane.syncButton.title.contains("Lock Sync"))
+    }
 }
