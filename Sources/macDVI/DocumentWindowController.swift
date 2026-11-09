@@ -891,6 +891,18 @@ extension DocumentWindowController: NSMenuItemValidation {
         if menuItem.action == #selector(reloadCurrentDocument(_:)) {
             return currentURL != nil
         }
+        if menuItem.action == #selector(fitWidth(_:)) || menuItem.action == #selector(zoomToFitWidth(_:)) || menuItem.action == #selector(zoomToFit(_:)) {
+            menuItem.state = (focusedPane.autoScaleMode == .width) ? .on : .off
+            return currentURL != nil
+        }
+        if menuItem.action == #selector(fitHeight(_:)) || menuItem.action == #selector(zoomToFitHeight(_:)) {
+            menuItem.state = (focusedPane.autoScaleMode == .height) ? .on : .off
+            return currentURL != nil
+        }
+        if menuItem.action == #selector(actualSize(_:)) {
+            menuItem.state = (focusedPane.autoScaleMode == .none && abs(focusedPane.zoomFactor - 1.0) < 0.001) ? .on : .off
+            return currentURL != nil
+        }
         if menuItem.action == #selector(setSinglePageMode(_:)) {
             menuItem.state = isTwoPageView ? .off : .on
             return currentURL != nil

@@ -812,18 +812,19 @@ final class DVIDocumentView: NSView {
         }
     }
 
-    func applyZoomToFitHeight() {
+    func applyZoomToFitHeight(targetPageIndex: Int? = nil) {
         guard !isApplyingZoomToFit else { return }
         guard let document, !document.pages.isEmpty else { return }
         let clipHeight = enclosingScrollView?.contentSize.height ?? enclosingScrollView?.contentView.bounds.height ?? bounds.height
         let availableHeight = max(clipHeight - 1.5 * pageGap, 100)
 
-        let targetPage = document.pages[min(currentPageIndex, document.pages.count - 1)]
+        let pageIdx = targetPageIndex ?? currentPageIndex
+        let targetPage = document.pages[min(max(pageIdx, 0), document.pages.count - 1)]
         let pageHeight: CGFloat
 
         if isTwoPageView {
             let leftH = CGFloat(targetPage.mediaBox.height)
-            let nextIdx = (currentPageIndex - (currentPageIndex % 2)) + 1
+            let nextIdx = (pageIdx - (pageIdx % 2)) + 1
             if nextIdx < document.pages.count {
                 let rightPage = document.pages[nextIdx]
                 let rightH = CGFloat(rightPage.mediaBox.height)

@@ -396,6 +396,7 @@ final class DocumentPane: NSObject {
         let savedPosition = continuousPosition
         let savedPage = currentPageIndex
         let savedZoom = zoomFactor
+        let savedMode = autoScaleMode
         let savedQuery = searchQuery
         let savedCase = isCaseSensitive
         let wasFindVisible = isFindBarVisible
@@ -426,14 +427,16 @@ final class DocumentPane: NSObject {
                         originalURL: url,
                         initialPosition: savedPosition,
                         initialPage: savedPage,
-                        initialZoom: savedZoom
+                        initialZoom: savedZoom,
+                        initialMode: savedMode
                     )
                 case .native(let document):
                     self.showNative(
                         document: document,
                         initialPosition: savedPosition,
                         initialPage: savedPage,
-                        initialZoom: savedZoom
+                        initialZoom: savedZoom,
+                        initialMode: savedMode
                     )
                 }
 
@@ -534,8 +537,12 @@ final class DocumentPane: NSObject {
         originalURL: URL,
         initialPosition: Double? = nil,
         initialPage: Int? = nil,
-        initialZoom: CGFloat? = nil
+        initialZoom: CGFloat? = nil,
+        initialMode: AutoScaleMode? = nil
     ) {
+        if let initialMode {
+            self.autoScaleMode = initialMode
+        }
         cleanUpObservers()
         let pv = MacDVIPDFView()
         self.pdfView = pv
@@ -587,16 +594,7 @@ final class DocumentPane: NSObject {
             }
             return false
         }
-        if autoScaleMode == .width {
-            applyPDFZoomToFitWidth(pv)
-        } else if autoScaleMode == .height {
-            applyPDFZoomToFitHeight(pv)
-        } else {
-            pv.autoScales = false
-            if let zoom = initialZoom, zoom > 0 {
-                pv.scaleFactor = zoom
-            }
-        }
+
         pv.displayMode = isTwoPageView ? .twoUpContinuous : .singlePageContinuous
         pv.displaysAsBook = false
         pv.displaysPageBreaks = true
@@ -606,6 +604,7 @@ final class DocumentPane: NSObject {
         pv.document = document
         replaceContent(with: pv)
         pinToContainer(pv)
+        contentContainer.layoutSubtreeIfNeeded()
 
         let targetIndex: Int
         if let initialPage, initialPage >= 0, let count = document?.pageCount, initialPage < count {
@@ -616,13 +615,47 @@ final class DocumentPane: NSObject {
         } else {
             targetIndex = 0
         }
+        let targetPage = document?.page(at: targetIndex)
+
+        if autoScaleMode == .width {
+            applyPDFZoomToFitWidth(pv, page: targetPage)
+        } else if autoScaleMode == .height {
+            applyPDFZoomToFitHeight(pv, page: targetPage, reposition: false)
+        } else {
+            pv.autoScales = false
+            if let zoom = initialZoom, zoom > 0 {
+                pv.scaleFactor = zoom
+            }
+        }
 
         if let pos = initialPosition {
             isRestoringPage = true
-            scrollToContinuousPosition(pos)
+            if autoScaleMode == .height {
+                let pageProgress = pos - floor(pos)
+                if pageProgress < 0.05, let targetPage {
+                    positionPDFViewAtTop(pv, page: targetPage)
+                } else {
+                    scrollToContinuousPosition(pos)
+                }
+            } else {
+                scrollToContinuousPosition(pos)
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.scrollToContinuousPosition(pos)
+                if self.autoScaleMode == .height {
+                    self.applyPDFZoomToFitHeight(pv, page: targetPage, reposition: false)
+                    let pageProgress = pos - floor(pos)
+                    if pageProgress < 0.05, let targetPage {
+                        self.positionPDFViewAtTop(pv, page: targetPage)
+                    } else {
+                        self.scrollToContinuousPosition(pos)
+                    }
+                } else if self.autoScaleMode == .width {
+                    self.applyPDFZoomToFitWidth(pv, page: targetPage)
+                    self.scrollToContinuousPosition(pos)
+                } else {
+                    self.scrollToContinuousPosition(pos)
+                }
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.isRestoringPage = false
@@ -630,12 +663,19 @@ final class DocumentPane: NSObject {
                     self.navigationHistory.record(pageNumber: self.currentPageNumber)
                 }
             }
-        } else if let targetPage = document?.page(at: targetIndex) {
+        } else if let targetPage {
             isRestoringPage = true
             positionPDFViewAtTop(pv, page: targetPage)
             DispatchQueue.main.async { [weak self, weak pv] in
                 guard let self, let pv else { return }
-                self.positionPDFViewAtTop(pv, page: targetPage)
+                if self.autoScaleMode == .height {
+                    self.applyPDFZoomToFitHeight(pv, page: targetPage, reposition: true)
+                } else if self.autoScaleMode == .width {
+                    self.applyPDFZoomToFitWidth(pv, page: targetPage)
+                    self.positionPDFViewAtTop(pv, page: targetPage)
+                } else {
+                    self.positionPDFViewAtTop(pv, page: targetPage)
+                }
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.isRestoringPage = false
@@ -687,8 +727,12 @@ final class DocumentPane: NSObject {
         document: DVIDocument,
         initialPosition: Double? = nil,
         initialPage: Int? = nil,
-        initialZoom: CGFloat? = nil
+        initialZoom: CGFloat? = nil,
+        initialMode: AutoScaleMode? = nil
     ) {
+        if let initialMode {
+            self.autoScaleMode = initialMode
+        }
         cleanUpObservers()
         self.pdfView = nil
 
@@ -716,10 +760,8 @@ final class DocumentPane: NSObject {
 
         replaceContent(with: sv)
         pinToContainer(sv)
-        dv.autoScaleMode = autoScaleMode
-        if autoScaleMode == .none, let zoom = initialZoom, zoom > 0 {
-            dv.zoom = zoom
-        }
+        contentContainer.layoutSubtreeIfNeeded()
+        sv.layoutSubtreeIfNeeded()
 
         let targetIndex: Int
         if let initialPage, initialPage >= 0, initialPage < document.pages.count {
@@ -731,12 +773,29 @@ final class DocumentPane: NSObject {
             targetIndex = 0
         }
 
+        dv.autoScaleMode = autoScaleMode
+        if autoScaleMode == .none, let zoom = initialZoom, zoom > 0 {
+            dv.zoom = zoom
+        } else if autoScaleMode == .height {
+            dv.applyZoomToFitHeight(targetPageIndex: targetIndex)
+        } else if autoScaleMode == .width {
+            dv.applyZoomToFitWidth()
+        }
+
         if let pos = initialPosition {
             isRestoringPage = true
             scrollToContinuousPosition(pos)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.scrollToContinuousPosition(pos)
+                if self.autoScaleMode == .height {
+                    dv.applyZoomToFitHeight(targetPageIndex: targetIndex)
+                    dv.scrollToPage(index: targetIndex)
+                } else if self.autoScaleMode == .width {
+                    dv.applyZoomToFitWidth()
+                    self.scrollToContinuousPosition(pos)
+                } else {
+                    self.scrollToContinuousPosition(pos)
+                }
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.isRestoringPage = false
@@ -749,6 +808,11 @@ final class DocumentPane: NSObject {
             dv.scrollToPage(index: targetIndex)
             DispatchQueue.main.async { [weak self, weak dv] in
                 guard let self, let dv else { return }
+                if self.autoScaleMode == .height {
+                    dv.applyZoomToFitHeight(targetPageIndex: targetIndex)
+                } else if self.autoScaleMode == .width {
+                    dv.applyZoomToFitWidth()
+                }
                 dv.scrollToPage(index: targetIndex)
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
@@ -925,9 +989,9 @@ final class DocumentPane: NSObject {
         onScaleChange?(self)
     }
 
-    private func applyPDFZoomToFitWidth(_ pv: PDFView) {
+    private func applyPDFZoomToFitWidth(_ pv: PDFView, page: PDFPage? = nil) {
         guard let doc = pv.document, doc.pageCount > 0 else { return }
-        guard let page = pv.currentPage ?? doc.page(at: 0) else { return }
+        guard let page = page ?? pv.currentPage ?? doc.page(at: 0) else { return }
         let pageBounds = page.bounds(for: pv.displayBox)
         var pageWidth = pageBounds.width
         if page.rotation == 90 || page.rotation == 270 {
@@ -940,7 +1004,7 @@ final class DocumentPane: NSObject {
         guard viewportWidth > 50 else {
             DispatchQueue.main.async { [weak self, weak pv] in
                 guard let self, let pv, self.autoScaleMode == .width else { return }
-                self.applyPDFZoomToFitWidth(pv)
+                self.applyPDFZoomToFitWidth(pv, page: page)
             }
             return
         }
@@ -951,9 +1015,9 @@ final class DocumentPane: NSObject {
         pv.scaleFactor = min(max(scale, 0.1), 8.0)
     }
 
-    private func applyPDFZoomToFitHeight(_ pv: PDFView) {
+    private func applyPDFZoomToFitHeight(_ pv: PDFView, page: PDFPage? = nil, reposition: Bool = true) {
         guard let doc = pv.document, doc.pageCount > 0 else { return }
-        guard let page = pv.currentPage ?? doc.page(at: 0) else { return }
+        guard let page = page ?? pv.currentPage ?? doc.page(at: 0) else { return }
         let pageBounds = page.bounds(for: pv.displayBox)
         var pageHeight = pageBounds.height
         if page.rotation == 90 || page.rotation == 270 {
@@ -963,7 +1027,7 @@ final class DocumentPane: NSObject {
         guard viewportHeight > 50 else {
             DispatchQueue.main.async { [weak self, weak pv] in
                 guard let self, let pv, self.autoScaleMode == .height else { return }
-                self.applyPDFZoomToFitHeight(pv)
+                self.applyPDFZoomToFitHeight(pv, page: page, reposition: reposition)
             }
             return
         }
@@ -971,7 +1035,9 @@ final class DocumentPane: NSObject {
         let scale = viewportHeight / max(pageHeight, 1)
         pv.autoScales = false
         pv.scaleFactor = min(max(scale, 0.1), 8.0)
-        positionPDFViewAtTop(pv, page: page)
+        if reposition {
+            positionPDFViewAtTop(pv, page: page)
+        }
     }
 
     func pageDown(_ sender: Any?) {

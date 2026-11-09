@@ -290,4 +290,98 @@ final class AutoReloadTests: XCTestCase {
             window.close()
         }
     }
+
+    func testDocumentPaneAutoReloadPreservesFitHeight() throws {
+        let samplePDF = URL(fileURLWithPath: "Examples/sample.pdf").absoluteURL
+        guard FileManager.default.fileExists(atPath: samplePDF.path) else {
+            throw XCTSkip("Examples/sample.pdf not found")
+        }
+
+        let livePDF = tempDirectory.appendingPathComponent("fit_height_reload_test.pdf")
+        try FileManager.default.copyItem(at: samplePDF, to: livePDF)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let pane = DocumentPane()
+        window.contentView = pane.containerView
+        window.layoutIfNeeded()
+
+        let loadExp = expectation(description: "Initial PDF load")
+        pane.load(url: livePDF) { _ in
+            loadExp.fulfill()
+        }
+        wait(for: [loadExp], timeout: 5.0)
+
+        // Set to Fit Height
+        pane.fitHeight()
+        XCTAssertEqual(pane.autoScaleMode, .height)
+        let fitHeightZoom = pane.zoomFactor
+        XCTAssertGreaterThan(fitHeightZoom, 0.2)
+
+        pane.fileWatcher?.debounceInterval = 0.05
+
+        let reloadExp = expectation(description: "Reload preserves fit height")
+        pane.onDocumentReloaded = { reloadedPane in
+            XCTAssertEqual(reloadedPane.autoScaleMode, .height)
+            XCTAssertEqual(reloadedPane.zoomFactor, fitHeightZoom, accuracy: 0.05)
+            reloadExp.fulfill()
+        }
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+
+        // Modify file
+        let pdfData = try Data(contentsOf: livePDF)
+        var modifiedData = pdfData
+        modifiedData.append(Data("\n% Modified comment for fit height\n".utf8))
+        try modifiedData.write(to: livePDF, options: [.atomic])
+
+        wait(for: [reloadExp], timeout: 5.0)
+        pane.stopFileWatcher()
+    }
+
+    func testDocumentPaneAutoReloadPreservesFitWidth() throws {
+        let samplePDF = URL(fileURLWithPath: "Examples/sample.pdf").absoluteURL
+        guard FileManager.default.fileExists(atPath: samplePDF.path) else {
+            throw XCTSkip("Examples/sample.pdf not found")
+        }
+
+        let livePDF = tempDirectory.appendingPathComponent("fit_width_reload_test.pdf")
+        try FileManager.default.copyItem(at: samplePDF, to: livePDF)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let pane = DocumentPane()
+        window.contentView = pane.containerView
+        window.layoutIfNeeded()
+
+        let loadExp = expectation(description: "Initial PDF load")
+        pane.load(url: livePDF) { _ in
+            loadExp.fulfill()
+        }
+        wait(for: [loadExp], timeout: 5.0)
+
+        // Set to Fit Width
+        pane.fitWidth()
+        XCTAssertEqual(pane.autoScaleMode, .width)
+        let fitWidthZoom = pane.zoomFactor
+        XCTAssertGreaterThan(fitWidthZoom, 0.5)
+
+        pane.fileWatcher?.debounceInterval = 0.05
+
+        let reloadExp = expectation(description: "Reload preserves fit width")
+        pane.onDocumentReloaded = { reloadedPane in
+            XCTAssertEqual(reloadedPane.autoScaleMode, .width)
+            XCTAssertEqual(reloadedPane.zoomFactor, fitWidthZoom, accuracy: 0.05)
+            reloadExp.fulfill()
+        }
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+
+        // Modify file
+        let pdfData = try Data(contentsOf: livePDF)
+        var modifiedData = pdfData
+        modifiedData.append(Data("\n% Modified comment for fit width\n".utf8))
+        try modifiedData.write(to: livePDF, options: [.atomic])
+
+        wait(for: [reloadExp], timeout: 5.0)
+        pane.stopFileWatcher()
+    }
 }
