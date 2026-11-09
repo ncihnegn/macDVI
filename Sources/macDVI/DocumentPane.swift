@@ -30,6 +30,20 @@ final class DocumentPane: NSObject {
     private var findBarHeightConstraint: NSLayoutConstraint?
     private let dviSearchEngine = DVISearchEngine()
 
+    private let warningBar = NSView()
+    private var warningBarHeightConstraint: NSLayoutConstraint?
+    private let warningIcon = NSImageView()
+    private let warningLabel = NSTextField(labelWithString: "")
+    private let closeWarningButton = NSButton()
+    private(set) var currentWarnings: [String] = []
+
+    var warnings: [String] {
+        if !currentWarnings.isEmpty {
+            return currentWarnings
+        }
+        return dviView?.document?.warnings ?? []
+    }
+
     private(set) var searchQuery: String = ""
     private(set) var isCaseSensitive: Bool = false
     private var dviMatches: [DVISearchMatch] = []
@@ -197,8 +211,46 @@ final class DocumentPane: NSObject {
         bottomBorder.boxType = .separator
         headerBar.addSubview(bottomBorder)
 
+        warningBar.translatesAutoresizingMaskIntoConstraints = false
+        warningBar.wantsLayer = true
+        warningBar.layer?.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.12).cgColor
+        warningBar.isHidden = true
+
+        warningIcon.translatesAutoresizingMaskIntoConstraints = false
+        warningIcon.image = NSImage(
+            systemSymbolName: "exclamationmark.triangle.fill",
+            accessibilityDescription: "Warning"
+        )
+        warningIcon.contentTintColor = .systemOrange
+
+        warningLabel.translatesAutoresizingMaskIntoConstraints = false
+        warningLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        warningLabel.textColor = .labelColor
+        warningLabel.lineBreakMode = .byTruncatingTail
+
+        closeWarningButton.translatesAutoresizingMaskIntoConstraints = false
+        closeWarningButton.bezelStyle = .inline
+        closeWarningButton.isBordered = false
+        closeWarningButton.image = NSImage(
+            systemSymbolName: "xmark.circle.fill",
+            accessibilityDescription: "Dismiss Warning"
+        )
+        closeWarningButton.contentTintColor = .secondaryLabelColor
+        closeWarningButton.target = self
+        closeWarningButton.action = #selector(dismissWarningBar)
+
+        let warningBottomBorder = NSBox()
+        warningBottomBorder.translatesAutoresizingMaskIntoConstraints = false
+        warningBottomBorder.boxType = .separator
+
+        warningBar.addSubview(warningIcon)
+        warningBar.addSubview(warningLabel)
+        warningBar.addSubview(closeWarningButton)
+        warningBar.addSubview(warningBottomBorder)
+
         containerView.addSubview(headerBar)
         containerView.addSubview(findBar)
+        containerView.addSubview(warningBar)
         containerView.addSubview(contentContainer)
 
         let headerHeight = headerBar.heightAnchor.constraint(equalToConstant: 0)
@@ -207,6 +259,9 @@ final class DocumentPane: NSObject {
         let findBarHeight = findBar.heightAnchor.constraint(equalToConstant: 0)
         findBarHeightConstraint = findBarHeight
         findBar.isHidden = true
+
+        let warningHeight = warningBar.heightAnchor.constraint(equalToConstant: 0)
+        warningBarHeightConstraint = warningHeight
 
         findBar.onSearchTextChanged = { [weak self] text in
             guard let self else { return }
@@ -252,7 +307,31 @@ final class DocumentPane: NSObject {
             findBar.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
             findBar.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
 
-            contentContainer.topAnchor.constraint(equalTo: findBar.bottomAnchor),
+            warningHeight,
+            warningBar.topAnchor.constraint(equalTo: findBar.bottomAnchor),
+            warningBar.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
+            warningBar.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
+
+            warningIcon.leadingAnchor.constraint(equalTo: warningBar.leadingAnchor, constant: 10),
+            warningIcon.centerYAnchor.constraint(equalTo: warningBar.centerYAnchor),
+            warningIcon.widthAnchor.constraint(equalToConstant: 14),
+            warningIcon.heightAnchor.constraint(equalToConstant: 14),
+
+            warningLabel.leadingAnchor.constraint(equalTo: warningIcon.trailingAnchor, constant: 6),
+            warningLabel.centerYAnchor.constraint(equalTo: warningBar.centerYAnchor),
+            warningLabel.trailingAnchor.constraint(lessThanOrEqualTo: closeWarningButton.leadingAnchor, constant: -6),
+
+            closeWarningButton.trailingAnchor.constraint(equalTo: warningBar.trailingAnchor, constant: -8),
+            closeWarningButton.centerYAnchor.constraint(equalTo: warningBar.centerYAnchor),
+            closeWarningButton.widthAnchor.constraint(equalToConstant: 14),
+            closeWarningButton.heightAnchor.constraint(equalToConstant: 14),
+
+            warningBottomBorder.leadingAnchor.constraint(equalTo: warningBar.leadingAnchor),
+            warningBottomBorder.trailingAnchor.constraint(equalTo: warningBar.trailingAnchor),
+            warningBottomBorder.bottomAnchor.constraint(equalTo: warningBar.bottomAnchor),
+            warningBottomBorder.heightAnchor.constraint(equalToConstant: 1),
+
+            contentContainer.topAnchor.constraint(equalTo: warningBar.bottomAnchor),
             contentContainer.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
             contentContainer.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
             contentContainer.bottomAnchor.constraint(equalTo: containerView.bottomAnchor)
@@ -543,6 +622,7 @@ final class DocumentPane: NSObject {
         if let initialMode {
             self.autoScaleMode = initialMode
         }
+        hideWarningBar()
         cleanUpObservers()
         let pv = MacDVIPDFView()
         self.pdfView = pv
@@ -733,6 +813,7 @@ final class DocumentPane: NSObject {
         if let initialMode {
             self.autoScaleMode = initialMode
         }
+        hideWarningBar()
         cleanUpObservers()
         self.pdfView = nil
 
@@ -754,9 +835,27 @@ final class DocumentPane: NSObject {
                 self.dviView?.showSyncTeXHighlight(pageIndex: pageIndex, rect: result.rect)
             }
         }
+        dv.onMissingFontsEncountered = { [weak self] missing in
+            guard let self else { return }
+            var current = self.currentWarnings
+            for fontName in missing {
+                let warning = "Font '\(fontName)' was not found."
+                if !current.contains(warning) {
+                    current.append(warning)
+                }
+            }
+            self.showWarnings(current)
+            self.onScaleChange?(self)
+        }
         sv.documentView = dv
         self.dviView = dv
         self.scrollView = sv
+
+        if !document.warnings.isEmpty {
+            showWarnings(document.warnings)
+        } else {
+            hideWarningBar()
+        }
 
         replaceContent(with: sv)
         pinToContainer(sv)
@@ -836,6 +935,58 @@ final class DocumentPane: NSObject {
             self.onScroll?(self)
             self.onPageChange?(self)
         }
+    }
+
+    func showWarnings(_ warnings: [String]) {
+        currentWarnings = warnings
+        guard !warnings.isEmpty else {
+            hideWarningBar()
+            return
+        }
+        let missingFonts = extractMissingFontNames(from: warnings)
+        let summary: String
+        if !missingFonts.isEmpty {
+            if missingFonts.count == 1 {
+                summary = "Warning: Font '\(missingFonts[0])' was not found. Missing glyphs are indicated."
+            } else {
+                summary = "Warning: Missing fonts: \(missingFonts.joined(separator: ", ")). Missing glyphs are indicated."
+            }
+        } else {
+            summary = "Warning: \(warnings[0])"
+        }
+        warningLabel.stringValue = summary
+        let fullText = warnings.joined(separator: "\n")
+        warningBar.toolTip = fullText
+        warningLabel.toolTip = fullText
+        warningBar.isHidden = false
+        warningBarHeightConstraint?.constant = 28
+        onScaleChange?(self)
+    }
+
+    func hideWarningBar() {
+        currentWarnings = []
+        warningBar.isHidden = true
+        warningBarHeightConstraint?.constant = 0
+        onScaleChange?(self)
+    }
+
+    @objc private func dismissWarningBar() {
+        warningBar.isHidden = true
+        warningBarHeightConstraint?.constant = 0
+    }
+
+    private func extractMissingFontNames(from warnings: [String]) -> [String] {
+        var names: [String] = []
+        for warning in warnings {
+            if let firstQuote = warning.firstIndex(of: "'"),
+               let secondQuote = warning[warning.index(after: firstQuote)...].firstIndex(of: "'") {
+                let name = String(warning[warning.index(after: firstQuote)..<secondQuote])
+                if !names.contains(name) {
+                    names.append(name)
+                }
+            }
+        }
+        return names
     }
 
     private func replaceContent(with view: NSView) {

@@ -36,16 +36,29 @@ final class OutlineFont {
     }
 
     init(postScriptName: String) throws {
-        let attributes: [CFString: Any] = [
-            kCTFontNameAttribute: postScriptName as CFString
-        ]
-        let descriptor = CTFontDescriptorCreateWithAttributes(attributes as CFDictionary)
+        var matchedDescriptor: CTFontDescriptor?
+        for attrName in [kCTFontNameAttribute, kCTFontFamilyNameAttribute, kCTFontDisplayNameAttribute] {
+            let attributes: [CFString: Any] = [
+                attrName: postScriptName as CFString
+            ]
+            let descriptor = CTFontDescriptorCreateWithAttributes(attributes as CFDictionary)
+            if let matches = CTFontDescriptorCreateMatchingFontDescriptors(descriptor, nil) as? [CTFontDescriptor],
+               let first = matches.first {
+                matchedDescriptor = first
+                break
+            }
+        }
+
+        guard let descriptor = matchedDescriptor else {
+            throw DVIError.malformed("Native font '\(postScriptName)' not found")
+        }
+
         let ct = CTFontCreateWithFontDescriptor(descriptor, 1000, nil)
         ctFont = ct
         let cg = CTFontCopyGraphicsFont(ct, nil)
         cgFont = cg
         unitsPerEm = cg.unitsPerEm > 0 ? Double(cg.unitsPerEm) : Double(CTFontGetUnitsPerEm(ct))
-        self.postScriptName = postScriptName
+        self.postScriptName = (CTFontCopyPostScriptName(ct) as String?) ?? postScriptName
         kind = .openType
     }
 

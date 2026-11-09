@@ -5,6 +5,9 @@ final class DVIParser {
     private let data: Data
     private let metricProvider: TFMFontMetricProvider
     private let virtualFontProvider: VirtualFontProvider
+    private lazy var outlineFontProvider = OutlineFontProvider(documentURL: url)
+    private lazy var pkFontProvider = PKFontProvider(documentURL: url)
+    private lazy var gfFontProvider = GFFontProvider(documentURL: url)
     private let pageOriginOffsetPoints = 72.0
     private let defaultMediaSize = CGSize(width: 612, height: 792)
 
@@ -13,6 +16,8 @@ final class DVIParser {
     private var warnings: [String] = []
     private var warnedMissingMetricFonts: Set<Int> = []
     private var warnedChecksumFonts: Set<Int> = []
+    private var warnedMissingFonts: Set<Int> = []
+    private var usedFontNumbers: Set<Int> = []
     private var virtualFontMappings: [Int: [Int: Int]] = [:]
     private var nextSyntheticFontNumber: Int = 1_000_000
     private var virtualFontExpansionDepth = 0
@@ -36,6 +41,7 @@ final class DVIParser {
         }
         prefetchFontFiles()
         let pages = try parsePages(preamble: preamble)
+        validateUsedFonts()
         return DVIDocument(
             url: url,
             preamble: preamble,
@@ -245,9 +251,13 @@ final class DVIParser {
                 state.z = value
                 state.v += value
             case 171...234:
-                state.currentFontNumber = Int(opcode - 171)
+                let fontNumber = Int(opcode - 171)
+                state.currentFontNumber = fontNumber
+                usedFontNumbers.insert(fontNumber)
             case 235...238:
-                state.currentFontNumber = Int(try reader.readUnsigned(Int(opcode - 234)))
+                let fontNumber = Int(try reader.readUnsigned(Int(opcode - 234)))
+                state.currentFontNumber = fontNumber
+                usedFontNumbers.insert(fontNumber)
             case 239...242:
                 let length = Int(try reader.readUnsigned(Int(opcode - 238)))
                 let bytes = try reader.readBytes(length)
@@ -316,6 +326,7 @@ final class DVIParser {
             warnings.append("Character \(characterCode) appeared before a font was selected.")
             return
         }
+        usedFontNumbers.insert(fontNumber)
 
         if let definition = fonts[fontNumber],
            let virtualFont = virtualFontProvider.virtualFont(for: definition),
@@ -501,10 +512,18 @@ final class DVIParser {
                 state.v += value
             case 171...234:
                 let local = Int(opcode - 171)
-                state.currentFontNumber = mapping[local]
+                let mapped = mapping[local]
+                state.currentFontNumber = mapped
+                if let mapped {
+                    usedFontNumbers.insert(mapped)
+                }
             case 235...238:
                 let local = Int(try reader.readUnsigned(Int(opcode - 234)))
-                state.currentFontNumber = mapping[local]
+                let mapped = mapping[local]
+                state.currentFontNumber = mapped
+                if let mapped {
+                    usedFontNumbers.insert(mapped)
+                }
             case 239...242:
                 let length = Int(try reader.readUnsigned(Int(opcode - 238)))
                 _ = try reader.readBytes(length)
@@ -627,6 +646,50 @@ final class DVIParser {
             return
         }
         warnings.append("TFM checksum for font \(font.texName) does not match the DVI font definition.")
+    }
+
+    private func validateUsedFonts() {
+        let targets = usedFontNumbers.isEmpty ? Set(fonts.keys) : usedFontNumbers
+        for fontNumber in targets.sorted() {
+            guard let font = fonts[fontNumber] else {
+                if !warnedMissingFonts.contains(fontNumber) {
+                    warnedMissingFonts.insert(fontNumber)
+                    warnings.append("Font \(fontNumber) was not defined.")
+                }
+                continue
+            }
+            validateFontAvailability(font: font)
+        }
+    }
+
+    private func validateFontAvailability(font: DVIFontDefinition) {
+        guard !warnedMissingFonts.contains(font.number) else { return }
+
+        if font.isNative {
+            if outlineFontProvider.font(for: font) == nil {
+                warnedMissingFonts.insert(font.number)
+                warnings.append("Font '\(font.name)' was not found.")
+            }
+            return
+        }
+
+        // Virtual fonts expand into local fonts which are separately validated
+        if virtualFontProvider.virtualFont(for: font) != nil {
+            return
+        }
+
+        if outlineFontProvider.font(for: font) != nil {
+            return
+        }
+        if pkFontProvider.font(for: font) != nil {
+            return
+        }
+        if gfFontProvider.font(for: font) != nil {
+            return
+        }
+
+        warnedMissingFonts.insert(font.number)
+        warnings.append("Font '\(font.texName)' was not found.")
     }
 
     private func fallbackCharacterMetricDVIUnits(characterCode: Int, scaledSize: Int64) -> TFMCharacterMetric {
@@ -821,6 +884,7 @@ final class DVIParser {
             state.h += widthDVI
             return
         }
+        usedFontNumbers.insert(fontNumber)
 
         let fontDef = fonts[fontNumber]
         let fontSize = fontSizePoints(fontNumber: fontNumber, pointsPerDVIUnit: pointsPerDVIUnit)

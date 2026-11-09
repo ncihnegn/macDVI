@@ -78,7 +78,10 @@ if let inspectIndex = arguments.firstIndex(of: "--inspect") {
         }.count ?? 0
         print("Page 1 inline PostScript items: \(page1PSCount)")
         if !document.warnings.isEmpty {
-            print("Warnings: \(document.warnings.count)")
+            print("Warnings (\(document.warnings.count)):")
+            for w in document.warnings {
+                print("  \(w)")
+            }
         }
         exit(0)
     } catch {

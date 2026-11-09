@@ -1,0 +1,247 @@
+import XCTest
+import AppKit
+@testable import macDVI
+
+final class MissingFontTests: XCTestCase {
+
+    /// Helper to create a valid minimal DVI file with a specified font name and character code
+    private func createDVIWithFont(named fontName: String, characterCode: UInt8 = 65) -> Data {
+        var data = Data()
+
+        // 1. Preamble (opcode 247)
+        data.append(247)
+        data.append(2) // DVI ID
+        // num = 25400000 (0x018392C0)
+        data.append(contentsOf: [0x01, 0x83, 0x92, 0xC0])
+        // den = 473628672 (0x1C3B0000)
+        data.append(contentsOf: [0x1C, 0x3B, 0x00, 0x00])
+        // mag = 1000 (0x000003E8)
+        data.append(contentsOf: [0x00, 0x00, 0x03, 0xE8])
+        // comment length = 4
+        let comment = "test".utf8
+        data.append(UInt8(comment.count))
+        data.append(contentsOf: comment)
+
+        // Record bop offset
+        let bopOffset = data.count
+
+        // 2. Beginning of page (opcode 139: bop)
+        data.append(139)
+        // c0 = 1, c1...c9 = 0 (10 × 4 bytes = 40 bytes)
+        data.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
+        data.append(contentsOf: [UInt8](repeating: 0, count: 36))
+        // p = -1 (0xFF, 0xFF, 0xFF, 0xFF)
+        data.append(contentsOf: [0xFF, 0xFF, 0xFF, 0xFF])
+
+        // 3. Define font 0 inline (opcode 243: fnt_def1)
+        data.append(243)
+        data.append(0) // fontNumber 0
+        data.append(contentsOf: [0x00, 0x00, 0x00, 0x00]) // checksum
+        data.append(contentsOf: [0x00, 0x0A, 0x00, 0x00]) // scaledSize (10pt = 655360)
+        data.append(contentsOf: [0x00, 0x0A, 0x00, 0x00]) // designSize
+        data.append(0) // area length
+        let fontNameBytes = Array(fontName.utf8)
+        data.append(UInt8(fontNameBytes.count))
+        data.append(contentsOf: fontNameBytes)
+
+        // 4. Select font 0 (opcode 171: fnt_num_0)
+        data.append(171)
+
+        // 5. Output character (opcode 0...127: set_char)
+        data.append(characterCode)
+
+        // 6. End of page (opcode 140: eop)
+        data.append(140)
+
+        // Record post offset
+        let postOffset = data.count
+
+        // 7. Postamble (opcode 248: post)
+        data.append(248)
+        // last page offset (bopOffset)
+        var bopOffsetBig = UInt32(bopOffset).bigEndian
+        data.append(contentsOf: withUnsafeBytes(of: &bopOffsetBig) { Array($0) })
+        // num, den, mag
+        data.append(contentsOf: [0x01, 0x83, 0x92, 0xC0])
+        data.append(contentsOf: [0x1C, 0x3B, 0x00, 0x00])
+        data.append(contentsOf: [0x00, 0x00, 0x03, 0xE8])
+        // max page height and width
+        data.append(contentsOf: [0x00, 0x0A, 0x00, 0x00])
+        data.append(contentsOf: [0x00, 0x0A, 0x00, 0x00])
+        // max stack depth = 1, total pages = 1
+        data.append(contentsOf: [0x00, 0x01])
+        data.append(contentsOf: [0x00, 0x01])
+
+        // Font def in postamble
+        data.append(243)
+        data.append(0) // fontNumber 0
+        data.append(contentsOf: [0x00, 0x00, 0x00, 0x00]) // checksum
+        data.append(contentsOf: [0x00, 0x0A, 0x00, 0x00]) // scaledSize
+        data.append(contentsOf: [0x00, 0x0A, 0x00, 0x00]) // designSize
+        data.append(0) // area length
+        data.append(UInt8(fontNameBytes.count))
+        data.append(contentsOf: fontNameBytes)
+
+        // 8. Post-postamble (opcode 249: post_post)
+        data.append(249)
+        var postOffsetBig = UInt32(postOffset).bigEndian
+        data.append(contentsOf: withUnsafeBytes(of: &postOffsetBig) { Array($0) })
+        data.append(2) // DVI ID
+        // 223 padding (at least 4 bytes)
+        data.append(contentsOf: [223, 223, 223, 223])
+
+        return data
+    }
+
+    func testDVIParserDetectsMissingFont() throws {
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".dvi")
+        let dviData = createDVIWithFont(named: "nonexistentfont123xyz")
+        try dviData.write(to: tempURL)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let doc = try DVIParser(url: tempURL).parse()
+        XCTAssertFalse(doc.warnings.isEmpty, "Document should produce warnings when font is missing")
+        let hasMissingFontWarning = doc.warnings.contains { $0.contains("nonexistentfont123xyz") && $0.contains("not found") }
+        XCTAssertTrue(hasMissingFontWarning, "Warnings should contain 'Font nonexistentfont123xyz was not found.' but got: \(doc.warnings)")
+    }
+
+    func testSampleDVIHasNoMissingFontWarnings() throws {
+        let sampleURL = URL(fileURLWithPath: "Examples/sample.dvi")
+        let doc = try DVIParser(url: sampleURL).parse()
+        let missingFontWarnings = doc.warnings.filter { $0.contains("was not found") && $0.contains("Font '") }
+        XCTAssertTrue(missingFontWarnings.isEmpty, "sample.dvi should not produce missing font warnings: \(missingFontWarnings)")
+    }
+
+    func testDVIDocumentViewRecordsMissingFontAndDrawsPlaceholder() {
+        let preamble = DVIPreamble(id: 2, numerator: 25400000, denominator: 473628672, magnification: 1000, comment: "test")
+        let missingDef = DVIFontDefinition(
+            number: 1,
+            checksum: 0,
+            scaledSize: 655360,
+            designSize: 655360,
+            area: "",
+            name: "missingtestfont"
+        )
+        // characterCode 32 (space in ascii) with advance > 0
+        let glyph = DVIGlyph(
+            fontNumber: 1,
+            characterCode: 32,
+            x: 50,
+            baselineY: 100,
+            advance: 10,
+            height: 10,
+            depth: 0,
+            italicCorrection: 0,
+            fontSize: 12,
+            color: .black
+        )
+        let page = DVIPage(number: 1, counters: [1], items: [.glyph(glyph)], mediaBox: CGSize(width: 612, height: 792))
+        let doc = DVIDocument(
+            url: URL(fileURLWithPath: "/tmp/test.dvi"),
+            preamble: preamble,
+            fonts: [1: missingDef],
+            pages: [page],
+            warnings: ["Font 'missingtestfont' was not found."]
+        )
+
+        let dviView = DVIDocumentView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        var encounteredMissing: Set<String> = []
+        dviView.onMissingFontsEncountered = { missing in
+            encounteredMissing = missing
+        }
+        dviView.document = doc
+
+        // Render view into a bitmap context
+        let rep = dviView.bitmapImageRepForCachingDisplay(in: dviView.bounds)
+        XCTAssertNotNil(rep)
+        if let rep {
+            dviView.cacheDisplay(in: dviView.bounds, to: rep)
+        }
+
+        XCTAssertTrue(dviView.missingFonts.contains("missingtestfont"), "dviView should track missing font")
+        XCTAssertTrue(encounteredMissing.contains("missingtestfont"), "callback should have received missing font")
+    }
+
+    func testDVIDocumentViewNativeGlyphArrayMissingFont() {
+        let preamble = DVIPreamble(id: 7, numerator: 25400000, denominator: 473628672, magnification: 1000, comment: "xdv test")
+        let missingNativeDef = DVIFontDefinition(
+            number: 2,
+            checksum: 0,
+            scaledSize: 655360,
+            designSize: 655360,
+            area: "",
+            name: "NonExistentNativeFontFamily",
+            isNative: true
+        )
+        let arrayItem = DVINativeGlyphArray(
+            fontNumber: 2,
+            width: 40,
+            glyphs: [
+                DVINativeGlyphPosition(x: 0, y: 0, glyphID: 10),
+                DVINativeGlyphPosition(x: 10, y: 0, glyphID: 11),
+                DVINativeGlyphPosition(x: 20, y: 0, glyphID: 12)
+            ],
+            x: 50,
+            baselineY: 100,
+            fontSize: 14,
+            color: .black
+        )
+        let page = DVIPage(number: 1, counters: [1], items: [.nativeGlyphArray(arrayItem)], mediaBox: CGSize(width: 612, height: 792))
+        let doc = DVIDocument(
+            url: URL(fileURLWithPath: "/tmp/test.xdv"),
+            preamble: preamble,
+            fonts: [2: missingNativeDef],
+            pages: [page],
+            warnings: ["Font 'NonExistentNativeFontFamily' was not found."]
+        )
+
+        let dviView = DVIDocumentView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        dviView.document = doc
+
+        let rep = dviView.bitmapImageRepForCachingDisplay(in: dviView.bounds)
+        if let rep {
+            dviView.cacheDisplay(in: dviView.bounds, to: rep)
+        }
+
+        XCTAssertTrue(dviView.missingFonts.contains("NonExistentNativeFontFamily"), "dviView should track missing native font")
+    }
+
+    func testDocumentPaneWarningBannerDisplayAndDismiss() {
+        let pane = DocumentPane()
+        let warnings = ["Font 'testfont10' was not found.", "TFM checksum for font testfont10 does not match."]
+        pane.showWarnings(warnings)
+
+        XCTAssertEqual(pane.warnings, warnings)
+
+        // Dismiss warning banner
+        pane.hideWarningBar()
+        XCTAssertTrue(pane.warnings.isEmpty)
+    }
+
+    func testDocumentWindowControllerStatusShowsMissingFontWarning() {
+        let controller = DocumentWindowController()
+        let sampleURL = URL(fileURLWithPath: "Examples/sample.dvi")
+        let window = controller.window!
+        window.makeKeyAndOrderFront(nil)
+
+        controller.openDocument(url: sampleURL)
+
+        // Wait for document to load
+        let exp = expectation(description: "load")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 2.0)
+
+        // Trigger warning on pane
+        controller.focusedPane.showWarnings(["Font 'nonexistentcmr' was not found."])
+
+        XCTAssertFalse(controller.focusedPane.warnings.isEmpty)
+        XCTAssertTrue(controller.focusedPane.warnings[0].contains("nonexistentcmr"))
+
+        let statusField = window.contentView?.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue.contains("⚠️") }
+        XCTAssertNotNil(statusField)
+        XCTAssertTrue(statusField?.stringValue.contains("nonexistentcmr") == true)
+        XCTAssertTrue(statusField?.toolTip?.contains("nonexistentcmr") == true)
+    }
+}

@@ -10,6 +10,7 @@ final class DVIDocumentView: NSView {
     var document: DVIDocument? {
         didSet {
             fontCache.removeAll()
+            missingFonts.removeAll()
             pageRenderCache.removeAllObjects()
             pageRectsCache.removeAll()
             searchMatches.removeAll()
@@ -32,6 +33,7 @@ final class DVIDocumentView: NSView {
         didSet {
             zoom = min(max(zoom, 0.25), 5.0)
             fontCache.removeAll()
+            missingFonts.removeAll()
             pageRenderCache.removeAllObjects()
             pageRectsCache.removeAll()
             updateFrameSize()
@@ -91,6 +93,8 @@ final class DVIDocumentView: NSView {
     }
     private var synctexHighlightTimer: Timer?
     var onCommandClick: ((Int, CGPoint) -> Void)?
+    var onMissingFontsEncountered: ((Set<String>) -> Void)?
+    private(set) var missingFonts: Set<String> = []
 
     override var isFlipped: Bool {
         true
@@ -552,6 +556,9 @@ final class DVIDocumentView: NSView {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let definition = document.fonts[nativeGlyphArray.fontNumber]
         let outlineFont = definition.flatMap { type1FontProvider?.font(for: $0) }
+        if outlineFont == nil {
+            recordMissingFont(definition, fontNumber: nativeGlyphArray.fontNumber)
+        }
 
         let baseX = pageRect.minX + CGFloat(nativeGlyphArray.x) * zoom
         let baseY = pageRect.minY + CGFloat(nativeGlyphArray.baselineY) * zoom
@@ -563,7 +570,7 @@ final class DVIDocumentView: NSView {
         context.saveGState()
         context.setFillColor(NSColor(dviColor: nativeGlyphArray.color).cgColor)
 
-        for pos in nativeGlyphArray.glyphs {
+        for (i, pos) in nativeGlyphArray.glyphs.enumerated() {
             let gx = baseX + CGFloat(pos.x) * zoom
             let gy = baseY + CGFloat(pos.y) * zoom
 
@@ -580,6 +587,18 @@ final class DVIDocumentView: NSView {
                 context.addPath(path)
                 context.fillPath()
                 context.restoreGState()
+            } else {
+                // Don't quietly render space when font or glyph is missing
+                let adv: CGFloat? = (i + 1 < nativeGlyphArray.glyphs.count)
+                    ? CGFloat(nativeGlyphArray.glyphs[i + 1].x - pos.x) * zoom
+                    : nil
+                drawMissingGlyphBox(
+                    at: CGPoint(x: gx, y: gy),
+                    fontSize: fontSize,
+                    advance: (adv != nil && adv! > 0) ? adv : nil,
+                    color: nativeGlyphArray.color,
+                    in: context
+                )
             }
         }
 
@@ -610,17 +629,85 @@ final class DVIDocumentView: NSView {
             return
         }
 
+        recordMissingFont(definition, fontNumber: glyph.fontNumber)
+
+        let x = pageRect.minX + CGFloat(glyph.x) * zoom
+        let baseline = pageRect.minY + CGFloat(glyph.baselineY) * zoom
+
         let font = renderFont(for: definition, glyph: glyph)
         let text = TeXGlyphMapper.string(for: glyph.characterCode, fontName: texName)
+
+        // Don't quietly render space when missing
+        if text.trimmingCharacters(in: .whitespaces).isEmpty || text == "\u{FFFD}" {
+            if let context = NSGraphicsContext.current?.cgContext {
+                let adv = CGFloat(glyph.advance) * zoom
+                let h = CGFloat(glyph.height) * zoom
+                let fontSize = max(CGFloat(glyph.fontSize) * zoom, 1)
+                drawMissingGlyphBox(
+                    at: CGPoint(x: x, y: baseline),
+                    fontSize: fontSize,
+                    advance: adv > 0 ? adv : nil,
+                    height: h > 0 ? h : nil,
+                    color: glyph.color,
+                    in: context
+                )
+            }
+            return
+        }
+
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: NSColor(dviColor: glyph.color)
         ]
-
-        let x = pageRect.minX + CGFloat(glyph.x) * zoom
-        let baseline = pageRect.minY + CGFloat(glyph.baselineY) * zoom
         let y = baseline - font.ascender
         (text as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attributes)
+    }
+
+    private func recordMissingFont(_ definition: DVIFontDefinition?, fontNumber: Int) {
+        let name: String
+        if let definition {
+            name = definition.texName.isEmpty ? definition.name : definition.texName
+        } else {
+            name = "font_\(fontNumber)"
+        }
+        if !missingFonts.contains(name) {
+            missingFonts.insert(name)
+            onMissingFontsEncountered?(missingFonts)
+        }
+    }
+
+    private func drawMissingGlyphBox(
+        at point: CGPoint,
+        fontSize: CGFloat,
+        advance: CGFloat? = nil,
+        height: CGFloat? = nil,
+        color: DVIColor,
+        in context: CGContext
+    ) {
+        let boxWidth = max(advance ?? (fontSize * 0.5), 3)
+        let boxHeight = max(height ?? (fontSize * 0.75), 4)
+        let rect = CGRect(
+            x: point.x,
+            y: point.y - boxHeight,
+            width: boxWidth,
+            height: boxHeight
+        )
+        context.saveGState()
+        context.setFillColor(NSColor(dviColor: color).withAlphaComponent(0.08).cgColor)
+        context.fill(rect)
+        context.setStrokeColor(NSColor(dviColor: color).cgColor)
+        context.setLineWidth(max(1.0 * zoom, 0.75))
+        context.stroke(rect)
+        if boxWidth >= 6 && boxHeight >= 6 {
+            context.beginPath()
+            context.move(to: CGPoint(x: rect.minX, y: rect.minY))
+            context.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            context.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+            context.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+            context.setLineWidth(max(0.5 * zoom, 0.5))
+            context.strokePath()
+        }
+        context.restoreGState()
     }
 
     private func drawPKGlyph(

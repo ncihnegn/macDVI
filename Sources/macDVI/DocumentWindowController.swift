@@ -861,6 +861,27 @@ final class DocumentWindowController: NSWindowController {
             } else {
                 parts.append("(Aligning - Sync Unlocked)")
             }
+
+            var allWarnings = primaryPane.warnings
+            for w in secondary.warnings where !allWarnings.contains(w) {
+                allWarnings.append(w)
+            }
+            if !allWarnings.isEmpty {
+                let missingFonts = extractMissingFontNames(from: allWarnings)
+                if !missingFonts.isEmpty {
+                    if missingFonts.count == 1 {
+                        parts.append("⚠️ Font '\(missingFonts[0])' not found")
+                    } else {
+                        parts.append("⚠️ Missing fonts: \(missingFonts.joined(separator: ", "))")
+                    }
+                } else {
+                    parts.append("⚠️ \(allWarnings.count) warning(s)")
+                }
+                statusField.toolTip = allWarnings.joined(separator: "\n")
+            } else {
+                statusField.toolTip = nil
+            }
+
             statusField.stringValue = parts.joined(separator: " ")
         } else {
             window?.title = primaryURL.lastPathComponent
@@ -881,8 +902,40 @@ final class DocumentWindowController: NSWindowController {
             }
             parts.append(primaryURL.lastPathComponent)
             parts.append("\(Int((pZoom * 100).rounded()))%")
+
+            let warnings = focusedPane.warnings
+            if !warnings.isEmpty {
+                let missingFonts = extractMissingFontNames(from: warnings)
+                if !missingFonts.isEmpty {
+                    if missingFonts.count == 1 {
+                        parts.append("⚠️ Font '\(missingFonts[0])' not found")
+                    } else {
+                        parts.append("⚠️ Missing fonts: \(missingFonts.joined(separator: ", "))")
+                    }
+                } else {
+                    parts.append("⚠️ \(warnings.count) warning(s)")
+                }
+                statusField.toolTip = warnings.joined(separator: "\n")
+            } else {
+                statusField.toolTip = nil
+            }
+
             statusField.stringValue = parts.joined(separator: " - ")
         }
+    }
+
+    private func extractMissingFontNames(from warnings: [String]) -> [String] {
+        var names: [String] = []
+        for warning in warnings {
+            if let firstQuote = warning.firstIndex(of: "'"),
+               let secondQuote = warning[warning.index(after: firstQuote)...].firstIndex(of: "'") {
+                let name = String(warning[warning.index(after: firstQuote)..<secondQuote])
+                if !names.contains(name) {
+                    names.append(name)
+                }
+            }
+        }
+        return names
     }
 }
 
