@@ -1727,22 +1727,27 @@ final class MacDVIPDFView: PDFView {
             }
         }
 
-        // PDFView.mouseDown runs a nested mouse-tracking loop that rebuilds the
-        // selection for every drag update, and falls back to
-        // -[PDFPage selectionForAll] whenever the drag does not start on a
-        // character (page margins, gaps between pages, image-only scans). On large
-        // or scanned documents that loop never returns: the main thread spins and
-        // memory grows until the app stops responding. Only hand PDFKit clicks that
-        // can actually start a selection or activate a link/annotation.
-        if let page = page(for: viewPoint, nearest: false) {
-            let pagePoint = convert(viewPoint, to: page)
-            if page.characterIndex(at: pagePoint) != NSNotFound || page.annotation(at: pagePoint) != nil {
-                super.mouseDown(with: event)
-                return
-            }
+        if canStartSelection(at: viewPoint) {
+            super.mouseDown(with: event)
+            return
         }
 
         window?.makeFirstResponder(self)
+    }
+
+    /// Whether a click at `viewPoint` can start a text selection or activate a link.
+    ///
+    /// PDFView.mouseDown runs a nested mouse-tracking loop that rebuilds the
+    /// selection for every drag update, and falls back to -[PDFPage selectionForAll]
+    /// whenever the drag does not start on a character (page margins, gaps between
+    /// pages, image-only scans). On large or scanned documents that loop never
+    /// returns: the main thread spins and memory grows until the app stops
+    /// responding. Clicks that fail this check must never reach PDFKit.
+    func canStartSelection(at viewPoint: NSPoint) -> Bool {
+        guard let page = page(for: viewPoint, nearest: false) else { return false }
+        let pagePoint = convert(viewPoint, to: page)
+        return page.characterIndex(at: pagePoint) != NSNotFound
+            || page.annotation(at: pagePoint) != nil
     }
 
     func showHighlight(rect: CGRect, on page: PDFPage) {
