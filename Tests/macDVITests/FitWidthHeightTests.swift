@@ -168,13 +168,13 @@ final class FitWidthHeightTests: XCTestCase {
         app.delegate = delegate
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
 
-        let pdfURL = URL(fileURLWithPath: "Examples/sample.pdf")
-        let dviURL = URL(fileURLWithPath: "Examples/sample.dvi")
+        let pdfURL = URL(fileURLWithPath: "Examples/multipage.pdf")
+        let dviURL = URL(fileURLWithPath: "Examples/multipage.dvi")
 
         delegate.openDocument(at: pdfURL)
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
         guard let controller = delegate.controller(for: pdfURL) else {
-            XCTFail("Should find a controller for sample.pdf")
+            XCTFail("Should find a controller for multipage.pdf")
             return
         }
         controller.openSideBySide(url: dviURL)
@@ -217,13 +217,13 @@ final class FitWidthHeightTests: XCTestCase {
         app.delegate = delegate
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
 
-        let pdfURL = URL(fileURLWithPath: "Examples/sample.pdf")
-        let dviURL = URL(fileURLWithPath: "Examples/sample.dvi")
+        let pdfURL = URL(fileURLWithPath: "Examples/multipage.pdf")
+        let dviURL = URL(fileURLWithPath: "Examples/multipage.dvi")
 
         delegate.openDocument(at: pdfURL)
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
         guard let controller = delegate.controller(for: pdfURL) else {
-            XCTFail("Should find a controller for sample.pdf")
+            XCTFail("Should find a controller for multipage.pdf")
             return
         }
         controller.openSideBySide(url: dviURL)
@@ -234,9 +234,10 @@ final class FitWidthHeightTests: XCTestCase {
         }
         let pdfPane = controller.focusedPane
 
-        // Park both panes mid-page so a fractional position would survive a fit
-        pdfPane.scrollToContinuousPosition(0.45)
-        dviPane.scrollToContinuousPosition(0.45)
+        // Park both panes mid-page, on a page other than the first, so a
+        // fractional position would survive a fit and page 0 masks nothing.
+        pdfPane.scrollToContinuousPosition(2.45)
+        dviPane.scrollToContinuousPosition(2.45)
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
         let pdfBefore = try XCTUnwrap(pdfPane.continuousPosition)
         let dviBefore = try XCTUnwrap(dviPane.continuousPosition)
@@ -255,6 +256,57 @@ final class FitWidthHeightTests: XCTestCase {
                        "The PDF pane should sit on a page top after fit height, got \(pdfPosition)")
         XCTAssertEqual(dviPosition, dviPosition.rounded(), accuracy: 0.02,
                        "The DVI pane should sit on a page top after fit height, got \(dviPosition)")
+
+        for window in app.windows { window.close() }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+    }
+
+    func testLockedSyncFitWidthAlignsBothPanesToPageTops() throws {
+        let app = NSApplication.shared
+        let delegate = AppDelegate(initialFileURLs: [])
+        app.delegate = delegate
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+
+        let pdfURL = URL(fileURLWithPath: "Examples/multipage.pdf")
+        let dviURL = URL(fileURLWithPath: "Examples/multipage.dvi")
+
+        delegate.openDocument(at: pdfURL)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+        guard let controller = delegate.controller(for: pdfURL) else {
+            XCTFail("Should find a controller for multipage.pdf")
+            return
+        }
+        controller.openSideBySide(url: dviURL)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+        guard let dviPane = controller.secondaryPane else {
+            XCTFail("Side-by-side pane should exist")
+            return
+        }
+        let pdfPane = controller.focusedPane
+
+        // Park both panes mid-page so a sliced page would survive the fit
+        pdfPane.scrollToContinuousPosition(1.45)
+        dviPane.scrollToContinuousPosition(1.45)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+        let pdfBefore = try XCTUnwrap(pdfPane.continuousPosition)
+        let dviBefore = try XCTUnwrap(dviPane.continuousPosition)
+        XCTAssertGreaterThan(pdfBefore - pdfBefore.rounded(.down), 0.03,
+                             "Precondition: the PDF pane must start at a fractional offset, got \(pdfBefore)")
+        XCTAssertGreaterThan(dviBefore - dviBefore.rounded(.down), 0.03,
+                             "Precondition: the DVI pane must start at a fractional offset, got \(dviBefore)")
+        controller.lockSync()
+
+        controller.fitWidth(nil)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.35))
+
+        let pdfPosition = try XCTUnwrap(pdfPane.continuousPosition)
+        let dviPosition = try XCTUnwrap(dviPane.continuousPosition)
+        XCTAssertEqual(pdfPosition, pdfPosition.rounded(), accuracy: 0.02,
+                       "The PDF pane should sit on a page top after fit width, got \(pdfPosition)")
+        XCTAssertEqual(dviPosition, dviPosition.rounded(), accuracy: 0.02,
+                       "The DVI pane should sit on a page top after fit width, got \(dviPosition)")
+        XCTAssertEqual(dviPosition - pdfPosition, controller.alignmentOffset.rounded(), accuracy: 0.02,
+                       "Fit width must not break the locked-sync alignment (pdf=\(pdfPosition), dvi=\(dviPosition), offset=\(controller.alignmentOffset))")
 
         for window in app.windows { window.close() }
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
@@ -279,7 +331,7 @@ final class FitWidthHeightTests: XCTestCase {
     }
 
     func testFitHeightShowsOnlyOnePageInDVI() throws {
-        let sampleURL = URL(fileURLWithPath: "Examples/sample.dvi")
+        let sampleURL = URL(fileURLWithPath: "Examples/multipage.dvi")
         let doc = try DVIParser(url: sampleURL).parse()
 
         let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
@@ -297,7 +349,8 @@ final class FitWidthHeightTests: XCTestCase {
         XCTAssertEqual(clipTop, firstPageRect.minY, accuracy: 0.5,
                        "Fit Height should align the page top with the clip top (clip top \(clipTop), page top \(firstPageRect.minY))")
 
-        guard doc.pages.count >= 2 else { return }
+        XCTAssertGreaterThanOrEqual(doc.pages.count, 2,
+                                    "Examples/multipage.dvi should have more than one page")
 
         // Page 1 is the 2nd page in the document
         let page2Rect = dviView.rectForPage(at: 1, page: doc.pages[1])

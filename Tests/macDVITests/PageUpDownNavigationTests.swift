@@ -59,9 +59,9 @@ final class PageUpDownNavigationTests: XCTestCase {
     }
 
     func testPDFDocumentPanePageUpDownDoesNotCrash() throws {
-        let samplePDF = URL(fileURLWithPath: "Examples/sample.pdf").absoluteURL
+        let samplePDF = URL(fileURLWithPath: "Examples/multipage.pdf").absoluteURL
         guard FileManager.default.fileExists(atPath: samplePDF.path) else {
-            throw XCTSkip("Examples/sample.pdf not found")
+            throw XCTSkip("Examples/multipage.pdf not found")
         }
 
         let pane = DocumentPane()
@@ -79,9 +79,9 @@ final class PageUpDownNavigationTests: XCTestCase {
     }
 
     func testDVIDocumentPanePageUpDown() throws {
-        let sampleDVI = URL(fileURLWithPath: "Examples/sample.dvi").absoluteURL
+        let sampleDVI = URL(fileURLWithPath: "Examples/multipage.dvi").absoluteURL
         guard FileManager.default.fileExists(atPath: sampleDVI.path) else {
-            throw XCTSkip("Examples/sample.dvi not found")
+            throw XCTSkip("Examples/multipage.dvi not found")
         }
 
         let pane = DocumentPane()
@@ -98,9 +98,9 @@ final class PageUpDownNavigationTests: XCTestCase {
     }
 
     func testDVIDocumentViewKeyNavigationAndScrolling() throws {
-        let sampleDVI = URL(fileURLWithPath: "Examples/sample.dvi").absoluteURL
+        let sampleDVI = URL(fileURLWithPath: "Examples/multipage.dvi").absoluteURL
         guard FileManager.default.fileExists(atPath: sampleDVI.path) else {
-            throw XCTSkip("Examples/sample.dvi not found")
+            throw XCTSkip("Examples/multipage.dvi not found")
         }
 
         let doc = try DVIParser(url: sampleDVI).parse()
@@ -117,24 +117,27 @@ final class PageUpDownNavigationTests: XCTestCase {
         // Document should be scrolled towards bottom without crashing
         dviView.moveToBeginningOfDocument(nil)
 
+        let pageCount = doc.pages.count
+        XCTAssertGreaterThanOrEqual(pageCount, 2, "Examples/multipage.dvi should have more than one page")
+
         // Test Fit Height delegating page down / up to next / previous page
         dviView.autoScaleMode = .height
         let initialPage = dviView.currentPageIndex
         dviView.scrollPageDown()
-        if (dviView.document?.pages.count ?? 0) > 1 {
-            XCTAssertEqual(dviView.currentPageIndex, initialPage + 1)
-            dviView.scrollPageUp()
-            XCTAssertEqual(dviView.currentPageIndex, initialPage)
-        }
+        XCTAssertEqual(dviView.currentPageIndex, initialPage + 1)
+        dviView.scrollPageUp()
+        XCTAssertEqual(dviView.currentPageIndex, initialPage)
 
         // Test Fit Width delegating page down / up to next / previous page
         dviView.autoScaleMode = .width
         dviView.scrollPageDown()
-        if (dviView.document?.pages.count ?? 0) > 1 {
-            XCTAssertEqual(dviView.currentPageIndex, initialPage + 1)
-            dviView.scrollPageUp()
-            XCTAssertEqual(dviView.currentPageIndex, initialPage)
-        }
+        XCTAssertEqual(dviView.currentPageIndex, initialPage + 1)
+        dviView.scrollPageUp()
+        XCTAssertEqual(dviView.currentPageIndex, initialPage)
+
+        // Last page must be reachable now that the document has more than one
+        dviView.moveToEndOfDocument(nil)
+        XCTAssertEqual(dviView.currentPageIndex, pageCount - 1)
     }
 
     func testPDFMultiPageFitWidthAndHeightPageDownUp() throws {
