@@ -1717,16 +1717,32 @@ final class MacDVIPDFView: PDFView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        let viewPoint = convert(event.locationInWindow, from: nil)
+
         if event.modifierFlags.contains(.command) {
-            let windowPoint = event.locationInWindow
-            let viewPoint = convert(windowPoint, from: nil)
             if let page = page(for: viewPoint, nearest: false) {
                 let pagePoint = convert(viewPoint, to: page)
                 onCommandClick?(pagePoint, page)
                 return
             }
         }
-        super.mouseDown(with: event)
+
+        // PDFView.mouseDown runs a nested mouse-tracking loop that rebuilds the
+        // selection for every drag update, and falls back to
+        // -[PDFPage selectionForAll] whenever the drag does not start on a
+        // character (page margins, gaps between pages, image-only scans). On large
+        // or scanned documents that loop never returns: the main thread spins and
+        // memory grows until the app stops responding. Only hand PDFKit clicks that
+        // can actually start a selection or activate a link/annotation.
+        if let page = page(for: viewPoint, nearest: false) {
+            let pagePoint = convert(viewPoint, to: page)
+            if page.characterIndex(at: pagePoint) != NSNotFound || page.annotation(at: pagePoint) != nil {
+                super.mouseDown(with: event)
+                return
+            }
+        }
+
+        window?.makeFirstResponder(self)
     }
 
     func showHighlight(rect: CGRect, on page: PDFPage) {
