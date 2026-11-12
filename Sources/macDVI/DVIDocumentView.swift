@@ -1271,7 +1271,12 @@ final class DVIDocumentView: NSView {
               let clipView = enclosingScrollView?.contentView else { return }
         let targetIndex = isTwoPageView ? (index - (index % 2)) : index
         let newY: CGFloat
-        if targetIndex == 0 && autoScaleMode != .height {
+        if autoScaleMode == .height {
+            // Fit height shows exactly one page, so put the page top at the clip
+            // top; the half-gap offset used for free scrolling would reveal a
+            // strip of the previous page.
+            newY = rectForPage(at: targetIndex, page: document.pages[targetIndex]).minY
+        } else if targetIndex == 0 {
             newY = 0
         } else {
             let pageRect = rectForPage(at: targetIndex, page: document.pages[targetIndex])

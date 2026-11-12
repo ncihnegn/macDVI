@@ -211,6 +211,55 @@ final class FitWidthHeightTests: XCTestCase {
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
     }
 
+    func testLockedSyncFitHeightAlignsBothPanesToPageTops() throws {
+        let app = NSApplication.shared
+        let delegate = AppDelegate(initialFileURLs: [])
+        app.delegate = delegate
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+
+        let pdfURL = URL(fileURLWithPath: "Examples/sample.pdf")
+        let dviURL = URL(fileURLWithPath: "Examples/sample.dvi")
+
+        delegate.openDocument(at: pdfURL)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+        guard let controller = delegate.controller(for: pdfURL) else {
+            XCTFail("Should find a controller for sample.pdf")
+            return
+        }
+        controller.openSideBySide(url: dviURL)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+        guard let dviPane = controller.secondaryPane else {
+            XCTFail("Side-by-side pane should exist")
+            return
+        }
+        let pdfPane = controller.focusedPane
+
+        // Park both panes mid-page so a fractional position would survive a fit
+        pdfPane.scrollToContinuousPosition(0.45)
+        dviPane.scrollToContinuousPosition(0.45)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+        let pdfBefore = try XCTUnwrap(pdfPane.continuousPosition)
+        let dviBefore = try XCTUnwrap(dviPane.continuousPosition)
+        XCTAssertGreaterThan(pdfBefore - pdfBefore.rounded(.down), 0.03,
+                             "Precondition: the PDF pane must start at a fractional offset, got \(pdfBefore)")
+        XCTAssertGreaterThan(dviBefore - dviBefore.rounded(.down), 0.03,
+                             "Precondition: the DVI pane must start at a fractional offset, got \(dviBefore)")
+        controller.lockSync()
+
+        controller.fitHeight(nil)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.35))
+
+        let pdfPosition = try XCTUnwrap(pdfPane.continuousPosition)
+        let dviPosition = try XCTUnwrap(dviPane.continuousPosition)
+        XCTAssertEqual(pdfPosition, pdfPosition.rounded(), accuracy: 0.02,
+                       "The PDF pane should sit on a page top after fit height, got \(pdfPosition)")
+        XCTAssertEqual(dviPosition, dviPosition.rounded(), accuracy: 0.02,
+                       "The DVI pane should sit on a page top after fit height, got \(dviPosition)")
+
+        for window in app.windows { window.close() }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+    }
+
     func testDVIZoomAllowsFitWidthBelowQuarterScale() throws {
         let sampleURL = URL(fileURLWithPath: "Examples/sample.dvi")
         let doc = try DVIParser(url: sampleURL).parse()
@@ -232,7 +281,6 @@ final class FitWidthHeightTests: XCTestCase {
     func testFitHeightShowsOnlyOnePageInDVI() throws {
         let sampleURL = URL(fileURLWithPath: "Examples/sample.dvi")
         let doc = try DVIParser(url: sampleURL).parse()
-        guard doc.pages.count >= 2 else { return }
 
         let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         let dviView = DVIDocumentView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
@@ -243,9 +291,16 @@ final class FitWidthHeightTests: XCTestCase {
         dviView.applyZoomToFitHeight()
         dviView.scrollToPage(index: 0)
 
-        let visibleRect = dviView.visibleRect
+        // Fit Height must put the page top at the clip top, not half a page gap above it
+        let firstPageRect = dviView.rectForPage(at: 0, page: doc.pages[0])
+        let clipTop = dviView.enclosingScrollView?.contentView.bounds.origin.y ?? -1
+        XCTAssertEqual(clipTop, firstPageRect.minY, accuracy: 0.5,
+                       "Fit Height should align the page top with the clip top (clip top \(clipTop), page top \(firstPageRect.minY))")
+
+        guard doc.pages.count >= 2 else { return }
+
         // Page 1 is the 2nd page in the document
         let page2Rect = dviView.rectForPage(at: 1, page: doc.pages[1])
-        XCTAssertFalse(visibleRect.intersects(page2Rect), "In Fit Height, only the first page should be visible; next page rect \(page2Rect) must not intersect visible rect \(visibleRect)")
+        XCTAssertFalse(dviView.visibleRect.intersects(page2Rect), "In Fit Height, only the first page should be visible; next page rect \(page2Rect) must not intersect visible rect \(dviView.visibleRect)")
     }
 }

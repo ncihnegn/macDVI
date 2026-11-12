@@ -502,12 +502,14 @@ final class DocumentWindowController: NSWindowController {
         if isSyncLocked, let sec = secondaryPane {
             isSyncing = true
             defer { isSyncing = false }
-            let pPos = primaryPane.continuousPosition
             primaryPane.fitHeight()
             sec.fitHeight()
-            if let pPos {
-                sec.scrollToContinuousPosition(pPos + alignmentOffset)
-            }
+            // Fit height shows exactly one page per pane, so align on whole pages:
+            // snapping the secondary to the page top that corresponds to the
+            // primary's page. Carrying a fractional offset over from before the
+            // fit would leave both panes showing parts of two pages.
+            let targetPage = Double(primaryPane.currentPageIndex) + alignmentOffset
+            sec.scrollToContinuousPosition(Double(targetPage.rounded()))
         } else {
             focusedPane.fitHeight()
         }
