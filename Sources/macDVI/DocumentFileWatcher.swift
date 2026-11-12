@@ -84,21 +84,25 @@ final class DocumentFileWatcher {
     private func startFileWatcher() {
         stopFileWatcher()
         guard isWatching else { return }
-        fileDescriptor = open(path, O_EVTONLY)
-        guard fileDescriptor >= 0 else { return }
+        let descriptor = open(path, O_EVTONLY)
+        guard descriptor >= 0 else { return }
+        fileDescriptor = descriptor
 
         let src = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fileDescriptor,
+            fileDescriptor: descriptor,
             eventMask: [.write, .delete, .rename, .extend, .attrib],
             queue: queue
         )
         src.setEventHandler { [weak self] in
             self?.scheduleCheck()
         }
-        src.setCancelHandler { [weak self] in
-            guard let self, self.fileDescriptor >= 0 else { return }
-            close(self.fileDescriptor)
-            self.fileDescriptor = -1
+        // The cancel handler runs asynchronously on `queue` and owns `descriptor`,
+        // so it must close exactly that descriptor. A re-arm can finish opening a
+        // replacement before this handler runs; closing `self.fileDescriptor` then
+        // would close the new descriptor instead, leaving the replacement source
+        // watching a dead descriptor and silently missing every later change.
+        src.setCancelHandler {
+            close(descriptor)
         }
         src.resume()
         self.fileSource = src
@@ -108,6 +112,8 @@ final class DocumentFileWatcher {
         if let src = fileSource {
             src.cancel()
             fileSource = nil
+            // Ownership of the descriptor moves to the cancel handler above.
+            fileDescriptor = -1
         } else if fileDescriptor >= 0 {
             close(fileDescriptor)
             fileDescriptor = -1
@@ -117,21 +123,22 @@ final class DocumentFileWatcher {
     private func startDirWatcher() {
         stopDirWatcher()
         guard isWatching else { return }
-        dirDescriptor = open(directoryPath, O_EVTONLY)
-        guard dirDescriptor >= 0 else { return }
+        let descriptor = open(directoryPath, O_EVTONLY)
+        guard descriptor >= 0 else { return }
+        dirDescriptor = descriptor
 
         let src = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: dirDescriptor,
+            fileDescriptor: descriptor,
             eventMask: [.write, .extend, .attrib, .rename],
             queue: queue
         )
         src.setEventHandler { [weak self] in
             self?.scheduleCheck()
         }
-        src.setCancelHandler { [weak self] in
-            guard let self, self.dirDescriptor >= 0 else { return }
-            close(self.dirDescriptor)
-            self.dirDescriptor = -1
+        // See startFileWatcher: close this source's own descriptor, never the
+        // property, which a re-arm may already have pointed at a new descriptor.
+        src.setCancelHandler {
+            close(descriptor)
         }
         src.resume()
         self.dirSource = src
@@ -141,6 +148,8 @@ final class DocumentFileWatcher {
         if let src = dirSource {
             src.cancel()
             dirSource = nil
+            // Ownership of the descriptor moves to the cancel handler above.
+            dirDescriptor = -1
         } else if dirDescriptor >= 0 {
             close(dirDescriptor)
             dirDescriptor = -1

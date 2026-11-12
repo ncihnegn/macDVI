@@ -109,6 +109,36 @@ final class AutoReloadTests: XCTestCase {
         XCTAssertEqual(changeCount, 0, "Stopped watcher should not trigger change events")
     }
 
+    func testFileWatcherKeepsWatchingAfterImmediateReArm() {
+        let testFile = tempDirectory.appendingPathComponent("rearm.txt")
+        try! "Initial content".write(to: testFile, atomically: true, encoding: .utf8)
+
+        let queue = DispatchQueue(label: "macDVI.tests.rearm.watcher")
+        let exp = expectation(description: "Watcher still detects changes after being re-armed")
+        let watcher = DocumentFileWatcher(url: testFile, debounceInterval: 0.05, queue: queue)
+        watcher.onChange = {
+            exp.fulfill()
+        }
+        watcher.start()
+
+        // Cancel and re-arm on the watcher's own queue, so the cancelled source's
+        // cancel handler (which runs asynchronously) can only execute after the
+        // replacement descriptor is already open. That handler owns the descriptor
+        // it was created with; if it closes the watcher's current descriptor
+        // instead, the replacement source is left watching a closed fd and every
+        // later change is missed.
+        queue.sync {
+            watcher.stop()
+            watcher.start()
+        }
+        queue.sync { }
+
+        try! "Content after re-arm".write(to: testFile, atomically: false, encoding: .utf8)
+
+        wait(for: [exp], timeout: 2.0)
+        watcher.stop()
+    }
+
     // MARK: - DocumentPane Auto-Reload Tests
 
     func testDocumentPaneAutoReloadsPDFWhenFileChanges() throws {
