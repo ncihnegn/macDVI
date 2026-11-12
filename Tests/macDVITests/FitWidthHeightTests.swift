@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import PDFKit
 @testable import macDVI
 
 final class FitWidthHeightTests: XCTestCase {
@@ -159,6 +160,73 @@ final class FitWidthHeightTests: XCTestCase {
         XCTAssertEqual(fitHeightItem.keyEquivalent, "9")
         XCTAssertEqual(fitHeightItem.keyEquivalentModifierMask, [.command, .option])
         XCTAssertEqual(fitHeightItem.action, #selector(AppDelegate.fitHeight(_:)))
+    }
+
+    func testLockedSyncFitHeightFitsBothPanes() throws {
+        let app = NSApplication.shared
+        let delegate = AppDelegate(initialFileURLs: [])
+        app.delegate = delegate
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+
+        let pdfURL = URL(fileURLWithPath: "Examples/sample.pdf")
+        let dviURL = URL(fileURLWithPath: "Examples/sample.dvi")
+
+        delegate.openDocument(at: pdfURL)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+        guard let controller = delegate.controller(for: pdfURL) else {
+            XCTFail("Should find a controller for sample.pdf")
+            return
+        }
+        controller.openSideBySide(url: dviURL)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+
+        controller.lockSync()
+        controller.fitHeight(nil)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.35))
+
+        guard let dviPane = controller.secondaryPane else {
+            XCTFail("Side-by-side pane should exist")
+            return
+        }
+        let pdfPane = controller.focusedPane
+        XCTAssertEqual(pdfPane.currentURL, pdfURL)
+
+        let pdfDocument = try XCTUnwrap(PDFDocument(url: pdfURL))
+        let pdfIndex = min(pdfPane.currentPageIndex, pdfDocument.pageCount - 1)
+        let pdfPage = try XCTUnwrap(pdfDocument.page(at: pdfIndex))
+        let pdfPageHeight = pdfPage.bounds(for: .cropBox).height
+
+        let dviDocument = try DVIParser(url: dviURL).parse()
+        let dviIndex = min(dviPane.currentPageIndex, dviDocument.pages.count - 1)
+        let dviPageHeight = CGFloat(dviDocument.pages[dviIndex].mediaBox.height)
+
+        let pdfFittedHeight = pdfPageHeight * pdfPane.zoomFactor
+        let dviFittedHeight = dviPageHeight * dviPane.zoomFactor
+        XCTAssertEqual(pdfPane.autoScaleMode, .height)
+        XCTAssertEqual(dviPane.autoScaleMode, .height)
+        XCTAssertEqual(pdfFittedHeight, dviFittedHeight, accuracy: 1.5,
+                       "In locked sync both panes should fit their page to the same viewport height, not just one (pdf=\(pdfFittedHeight), dvi=\(dviFittedHeight))")
+
+        for window in app.windows { window.close() }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+    }
+
+    func testDVIZoomAllowsFitWidthBelowQuarterScale() throws {
+        let sampleURL = URL(fileURLWithPath: "Examples/sample.dvi")
+        let doc = try DVIParser(url: sampleURL).parse()
+
+        // A narrow scroll view asks fit-width for a scale well below 0.25.
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 100, height: 600))
+        let dviView = DVIDocumentView(frame: NSRect(x: 0, y: 0, width: 100, height: 600))
+        dviView.document = doc
+        scrollView.documentView = dviView
+
+        dviView.autoScaleMode = .width
+        XCTAssertLessThan(dviView.zoom, 0.25, "Fit width must be able to go below 0.25 so wide pages actually fit")
+        let fitted = dviView.zoom
+
+        dviView.applyZoomToFitWidth()
+        XCTAssertEqual(dviView.zoom, fitted, accuracy: 0.001, "Repeated fit width must stay stable")
     }
 
     func testFitHeightShowsOnlyOnePageInDVI() throws {

@@ -31,7 +31,9 @@ final class DVIDocumentView: NSView {
 
     var zoom: CGFloat = 1.0 {
         didSet {
-            zoom = min(max(zoom, 0.25), 5.0)
+            // Match the range the fit-to-width/height code and manual zoom use,
+            // so an assigned fit scale survives instead of being clamped away.
+            zoom = min(max(zoom, 0.1), 8.0)
             fontCache.removeAll()
             missingFonts.removeAll()
             pageRenderCache.removeAllObjects()
@@ -903,7 +905,10 @@ final class DVIDocumentView: NSView {
         guard !isApplyingZoomToFit else { return }
         guard let document, !document.pages.isEmpty else { return }
         let clipHeight = enclosingScrollView?.contentSize.height ?? enclosingScrollView?.contentView.bounds.height ?? bounds.height
-        let availableHeight = max(clipHeight - 1.5 * pageGap, 100)
+        // Use the whole viewport, exactly like the PDF pane's fit height, so in
+        // locked sync both panes show one page filling the same height instead of
+        // this pane reserving room for the next page's edge.
+        let availableHeight = max(clipHeight, 100)
 
         let pageIdx = targetPageIndex ?? currentPageIndex
         let targetPage = document.pages[min(max(pageIdx, 0), document.pages.count - 1)]

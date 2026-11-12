@@ -1141,7 +1141,7 @@ final class DocumentPane: NSObject {
         onScaleChange?(self)
     }
 
-    private func applyPDFZoomToFitWidth(_ pv: PDFView, page: PDFPage? = nil) {
+    private func applyPDFZoomToFitWidth(_ pv: PDFView, page: PDFPage? = nil, isRetry: Bool = false) {
         guard let doc = pv.document, doc.pageCount > 0 else { return }
         guard let page = page ?? pv.currentPage ?? doc.page(at: 0) else { return }
         let pageBounds = page.bounds(for: pv.displayBox)
@@ -1154,9 +1154,15 @@ final class DocumentPane: NSObject {
         }
         let viewportWidth = contentContainer.bounds.width
         guard viewportWidth > 50 else {
+            // The frame may simply not be laid out yet, so try once more after the
+            // run loop has had a chance to size the pane. Retrying beyond that would
+            // reschedule forever in a pane that stays collapsed or very narrow, so
+            // give up instead and let contentContainerFrameDidChange apply the fit
+            // once the pane has real geometry.
+            guard !isRetry else { return }
             DispatchQueue.main.async { [weak self, weak pv] in
                 guard let self, let pv, self.autoScaleMode == .width else { return }
-                self.applyPDFZoomToFitWidth(pv, page: page)
+                self.applyPDFZoomToFitWidth(pv, page: page, isRetry: true)
             }
             return
         }
@@ -1167,7 +1173,7 @@ final class DocumentPane: NSObject {
         pv.scaleFactor = min(max(scale, 0.1), 8.0)
     }
 
-    private func applyPDFZoomToFitHeight(_ pv: PDFView, page: PDFPage? = nil, reposition: Bool = true) {
+    private func applyPDFZoomToFitHeight(_ pv: PDFView, page: PDFPage? = nil, reposition: Bool = true, isRetry: Bool = false) {
         guard let doc = pv.document, doc.pageCount > 0 else { return }
         guard let page = page ?? pv.currentPage ?? doc.page(at: 0) else { return }
         let pageBounds = page.bounds(for: pv.displayBox)
@@ -1177,9 +1183,11 @@ final class DocumentPane: NSObject {
         }
         let viewportHeight = contentContainer.bounds.height
         guard viewportHeight > 50 else {
+            // One deferred attempt only; see applyPDFZoomToFitWidth.
+            guard !isRetry else { return }
             DispatchQueue.main.async { [weak self, weak pv] in
                 guard let self, let pv, self.autoScaleMode == .height else { return }
-                self.applyPDFZoomToFitHeight(pv, page: page, reposition: reposition)
+                self.applyPDFZoomToFitHeight(pv, page: page, reposition: reposition, isRetry: true)
             }
             return
         }
