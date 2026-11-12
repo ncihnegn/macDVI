@@ -486,12 +486,14 @@ final class DocumentWindowController: NSWindowController {
         if isSyncLocked, let sec = secondaryPane {
             isSyncing = true
             defer { isSyncing = false }
-            let pPos = primaryPane.continuousPosition
             primaryPane.fitWidth()
             sec.fitWidth()
-            if let pPos {
-                sec.scrollToContinuousPosition(pPos + alignmentOffset)
-            }
+            // Fit width still shows several pages, but both panes should start on
+            // a page top: snap the primary to its own page and the secondary to the
+            // page that lines up with it, so neither pane shows a sliced page.
+            primaryPane.scrollToContinuousPosition(Double(primaryPane.currentPageIndex))
+            let targetPage = Double(primaryPane.currentPageIndex) + alignmentOffset
+            sec.scrollToContinuousPosition(Double(targetPage.rounded()))
         } else {
             focusedPane.fitWidth()
         }
