@@ -69,7 +69,7 @@ xcrun notarytool submit build/macDVI.dmg \
 xcrun stapler staple build/macDVI.dmg
 ```
 
-Upload `build/macDVI.dmg` to your release host (GitHub Releases, S3, a static site, etc.). For ad-hoc sharing, the unsigned `build/macDVI.app` also runs locally if the user clears the quarantine attribute with `xattr -dr com.apple.quarantine /Applications/macDVI.app`.
+Upload `build/macDVI.dmg` to your release host (GitHub Releases, S3, a static site, etc.). For ad-hoc sharing, the ad-hoc signed `build/macDVI.app` also runs locally if the user clears the quarantine attribute with `xattr -dr com.apple.quarantine /Applications/macDVI.app`.
 
 ## Notes
 

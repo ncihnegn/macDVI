@@ -103,4 +103,10 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-echo "Built $APP"
+# Ad-hoc sign the whole bundle. Copying the linker-signed executable alone
+# leaves a code signature that does not cover the bundle's resources, which
+# makes `codesign --verify` fail on the assembled app.
+codesign --force --sign - --identifier local.macDVI "$APP"
+codesign --verify --strict "$APP"
+
+echo "Built and signed $APP"
