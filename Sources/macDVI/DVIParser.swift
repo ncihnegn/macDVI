@@ -34,13 +34,13 @@ final class DVIParser {
         }
     }
 
-    func parse() throws -> DVIDocument {
+    func parse(maxPages: Int? = nil) throws -> DVIDocument {
         try collectPreambleAndFonts()
         guard let preamble else {
             throw DVIError.invalidPreamble
         }
         prefetchFontFiles()
-        let pages = try parsePages(preamble: preamble)
+        let pages = try parsePages(preamble: preamble, maxPages: maxPages)
         validateUsedFonts()
         return DVIDocument(
             url: url,
@@ -149,7 +149,7 @@ final class DVIParser {
         }
     }
 
-    private func parsePages(preamble: DVIPreamble) throws -> [DVIPage] {
+    private func parsePages(preamble: DVIPreamble, maxPages: Int? = nil) throws -> [DVIPage] {
         var reader = DVIByteReader(data: data)
         var pages: [DVIPage] = []
         var pageIndex = 0
@@ -191,6 +191,9 @@ final class DVIParser {
                     pages.append(builder.finish(defaultMediaSize: defaultMediaSize))
                 }
                 currentPage = nil
+                if let maxPages, pages.count >= maxPages {
+                    return pages
+                }
             case 141:
                 state.stack.append(DVIStackFrame(
                     h: state.h,

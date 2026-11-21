@@ -2,11 +2,34 @@ import Foundation
 
 enum TeXFileLocator {
     private static var cache: [String: String?] = [:]
+    private static var lsRIndexCache: [String: String]?
+    private static var _allowSubprocessLookup: Bool = true
     private static let lock = NSLock()
+    private static let indexedExtensions: Set<String> = [
+        "tfm", "vf", "pfb", "pfa", "otf", "ttf", "pk", "gf", "map", "enc"
+    ]
+
+    static var allowSubprocessLookup: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _allowSubprocessLookup
+        }
+        set {
+            lock.lock()
+            _allowSubprocessLookup = newValue
+            lock.unlock()
+        }
+    }
 
     private static let standardSearchDirectories: [URL] = {
         var dirs: [URL] = []
         let fm = FileManager.default
+
+        if let bundledTexmf = Bundle.main.resourceURL?.appendingPathComponent("texmf", isDirectory: true),
+           fm.fileExists(atPath: bundledTexmf.path) {
+            dirs.append(bundledTexmf)
+        }
 
         let texliveRoot = "/usr/local/texlive"
         if let subdirs = try? fm.contentsOfDirectory(atPath: texliveRoot) {
@@ -78,7 +101,14 @@ enum TeXFileLocator {
             }
         }
 
-        let result = runKpsewhich(arguments: [fileName])
+        if let indexed = findInLsR(named: fileName) {
+            lock.lock()
+            cache[fileName] = indexed
+            lock.unlock()
+            return indexed
+        }
+
+        let result = allowSubprocessLookup ? runKpsewhich(arguments: [fileName]) : nil
 
         lock.lock()
         cache[fileName] = result
@@ -119,8 +149,15 @@ enum TeXFileLocator {
             }
         }
 
+        if let indexed = findInLsR(named: targetName) {
+            lock.lock()
+            cache[cacheKey] = indexed
+            lock.unlock()
+            return indexed
+        }
+
         let formatArg = "--format=\(format)"
-        let result = runKpsewhich(arguments: [formatArg, fileName])
+        let result = allowSubprocessLookup ? runKpsewhich(arguments: [formatArg, fileName]) : nil
 
         lock.lock()
         cache[cacheKey] = result
@@ -130,6 +167,7 @@ enum TeXFileLocator {
 
     static func prefetchFiles(named fileNames: [String]) {
         var stillMissing: [String] = []
+        let lsR = loadLsRIndex()
 
         lock.lock()
         for name in fileNames {
@@ -142,15 +180,20 @@ enum TeXFileLocator {
                     break
                 }
             }
+            if foundPath == nil, let indexed = lsR[name] ?? lsR[name.lowercased()],
+               FileManager.default.fileExists(atPath: indexed) {
+                foundPath = indexed
+            }
             if let foundPath {
                 cache[name] = foundPath
             } else {
                 stillMissing.append(name)
             }
         }
+        let canUseSubprocess = _allowSubprocessLookup
         lock.unlock()
 
-        guard !stillMissing.isEmpty else { return }
+        guard canUseSubprocess, !stillMissing.isEmpty else { return }
 
         let executable = executablePath()
         let process = Process()
@@ -236,5 +279,83 @@ enum TeXFileLocator {
             return path
         }
         return "/usr/bin/env"
+    }
+
+    private static func findInLsR(named fileName: String) -> String? {
+        let index = loadLsRIndex()
+        guard let candidate = index[fileName] ?? index[fileName.lowercased()],
+              FileManager.default.fileExists(atPath: candidate) else {
+            return nil
+        }
+        return candidate
+    }
+
+    private static func loadLsRIndex() -> [String: String] {
+        lock.lock()
+        if let cached = lsRIndexCache {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let fm = FileManager.default
+        var lsRFiles: [String] = []
+        let texliveRoot = "/usr/local/texlive"
+        if let subdirs = try? fm.contentsOfDirectory(atPath: texliveRoot) {
+            for sub in subdirs.sorted().reversed() {
+                lsRFiles.append("\(texliveRoot)/\(sub)/texmf-var/ls-R")
+                lsRFiles.append("\(texliveRoot)/\(sub)/texmf-dist/ls-R")
+            }
+        }
+        lsRFiles.append("/Library/TeX/Root/texmf-dist/ls-R")
+        lsRFiles.append("/opt/homebrew/share/texmf-dist/ls-R")
+
+        var index: [String: String] = [:]
+        for lsRPath in lsRFiles {
+            guard fm.fileExists(atPath: lsRPath),
+                  let content = try? String(contentsOfFile: lsRPath, encoding: .utf8) else {
+                continue
+            }
+            let rootDir = (lsRPath as NSString).deletingLastPathComponent
+            var currentDir = rootDir
+
+            content.enumerateLines { line, _ in
+                if line.isEmpty || line.hasPrefix("%") {
+                    return
+                }
+                if line.hasSuffix(":") {
+                    var rel = String(line.dropLast())
+                    if rel == "." || rel == "./" {
+                        currentDir = rootDir
+                    } else {
+                        if rel.hasPrefix("./") {
+                            rel = String(rel.dropFirst(2))
+                        }
+                        currentDir = (rootDir as NSString).appendingPathComponent(rel)
+                    }
+                    return
+                }
+                let ext = (line as NSString).pathExtension.lowercased()
+                guard indexedExtensions.contains(ext) else {
+                    return
+                }
+                let fullPath = (currentDir as NSString).appendingPathComponent(line)
+                if index[line] == nil {
+                    index[line] = fullPath
+                }
+                let lower = line.lowercased()
+                if index[lower] == nil {
+                    index[lower] = fullPath
+                }
+            }
+        }
+
+        lock.lock()
+        if lsRIndexCache == nil {
+            lsRIndexCache = index
+        }
+        let result = lsRIndexCache ?? index
+        lock.unlock()
+        return result
     }
 }
