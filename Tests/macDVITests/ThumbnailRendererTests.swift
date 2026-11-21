@@ -125,13 +125,97 @@ final class ThumbnailRendererTests: XCTestCase {
         XCTAssertTrue(containsNonWhitePixels(pageImage))
     }
 
+    func testTeXFileLocatorResolvesPKFontWithoutSubprocesses() throws {
+        let original = TeXFileLocator.allowSubprocessLookup
+        TeXFileLocator.allowSubprocessLookup = false
+        defer { TeXFileLocator.allowSubprocessLookup = original }
+
+        guard hasInstalledManfntPK() else {
+            throw XCTSkip("manfnt PK font not installed in local TeX Live tree.")
+        }
+
+        let pkPath = TeXFileLocator.findPK(named: "manfnt")
+        XCTAssertNotNil(pkPath)
+    }
+
+    func testManualDVIAndPSRenderManfntRegion() throws {
+        let original = TeXFileLocator.allowSubprocessLookup
+        TeXFileLocator.allowSubprocessLookup = false
+        defer { TeXFileLocator.allowSubprocessLookup = original }
+
+        let manualDVI = URL(fileURLWithPath: "/Users/ningchen/Temp/saildart/TEX/MANUAL.dvi")
+        let manualPS = URL(fileURLWithPath: "/Users/ningchen/Temp/saildart/TEX/MANUAL.ps")
+        guard FileManager.default.fileExists(atPath: manualDVI.path),
+              FileManager.default.fileExists(atPath: manualPS.path) else {
+            throw XCTSkip("saildart MANUAL.dvi/MANUAL.ps test fixtures not present.")
+        }
+
+        let ornamentRegion = CGRect(x: 0.60, y: 0.12, width: 0.12, height: 0.10)
+
+        let dviThumb = try ThumbnailPageRenderer.renderCGImage(
+            for: manualDVI,
+            maximumSize: CGSize(width: 512, height: 512),
+            scale: 2.0
+        )
+        XCTAssertTrue(containsNonWhitePixels(dviThumb, inNormalizedTopRect: ornamentRegion))
+
+        let dviPDFData = try PreviewDocumentRenderer.renderPDFData(for: manualDVI, maxPages: 1)
+        let dviPDF = try XCTUnwrap(PDFDocument(data: dviPDFData))
+        XCTAssertEqual(dviPDF.pageCount, 1)
+        let dviPreviewImage = try XCTUnwrap(rasterizeFirstPage(of: dviPDF))
+        XCTAssertTrue(containsNonWhitePixels(dviPreviewImage, inNormalizedTopRect: ornamentRegion))
+
+        let psThumb = try ThumbnailPageRenderer.renderCGImage(
+            for: manualPS,
+            maximumSize: CGSize(width: 512, height: 512),
+            scale: 2.0
+        )
+        XCTAssertTrue(containsNonWhitePixels(psThumb, inNormalizedTopRect: ornamentRegion))
+
+        let psPDFData = try PreviewDocumentRenderer.renderPDFData(for: manualPS, maxPages: 1)
+        let psPDF = try XCTUnwrap(PDFDocument(data: psPDFData))
+        XCTAssertEqual(psPDF.pageCount, 1)
+        let psPreviewImage = try XCTUnwrap(rasterizeFirstPage(of: psPDF))
+        XCTAssertTrue(containsNonWhitePixels(psPreviewImage, inNormalizedTopRect: ornamentRegion))
+    }
+
+    private func hasInstalledManfntPK() -> Bool {
+        let fm = FileManager.default
+        var roots: [String] = []
+        if let subdirs = try? fm.contentsOfDirectory(atPath: "/usr/local/texlive") {
+            for sub in subdirs {
+                roots.append("/usr/local/texlive/\(sub)/texmf-var/fonts/pk")
+                roots.append("/usr/local/texlive/\(sub)/texmf-dist/fonts/pk")
+            }
+        }
+        let home = NSHomeDirectory()
+        if let homeEntries = try? fm.contentsOfDirectory(atPath: home) {
+            for entry in homeEntries where entry.hasPrefix(".texlive") {
+                roots.append("\(home)/\(entry)/texmf-var/fonts/pk")
+            }
+        }
+        for root in roots {
+            guard let enumerator = fm.enumerator(atPath: root) else { continue }
+            while let rel = enumerator.nextObject() as? String {
+                let lower = (rel as NSString).lastPathComponent.lowercased()
+                if lower.hasPrefix("manfnt."), lower.hasSuffix("pk") {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private func rasterizeFirstPage(of pdfDocument: PDFDocument) -> CGImage? {
         guard let page = pdfDocument.page(at: 0) else { return nil }
         let thumbnail = page.thumbnail(of: CGSize(width: 300, height: 400), for: .mediaBox)
         return thumbnail.cgImage(forProposedRect: nil, context: nil, hints: nil)
     }
 
-    private func containsNonWhitePixels(_ image: CGImage) -> Bool {
+    private func containsNonWhitePixels(
+        _ image: CGImage,
+        inNormalizedTopRect normalizedRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+    ) -> Bool {
         let width = image.width
         let height = image.height
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
@@ -151,12 +235,20 @@ final class ThumbnailRendererTests: XCTestCase {
         }
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
 
+        let minX = max(0, Int(floor(normalizedRect.minX * CGFloat(width))))
+        let maxX = min(width, Int(ceil(normalizedRect.maxX * CGFloat(width))))
+        let minY = max(0, Int(floor(normalizedRect.minY * CGFloat(height))))
+        let maxY = min(height, Int(ceil(normalizedRect.maxY * CGFloat(height))))
+
         var nonWhiteCount = 0
-        for offset in stride(from: 0, to: pixels.count, by: 4) {
-            if pixels[offset] < 245 || pixels[offset + 1] < 245 || pixels[offset + 2] < 245 {
-                nonWhiteCount += 1
-                if nonWhiteCount >= 20 {
-                    return true
+        for y in minY..<maxY {
+            for x in minX..<maxX {
+                let offset = (y * width + x) * 4
+                if pixels[offset] < 245 || pixels[offset + 1] < 245 || pixels[offset + 2] < 245 {
+                    nonWhiteCount += 1
+                    if nonWhiteCount >= 20 {
+                        return true
+                    }
                 }
             }
         }
