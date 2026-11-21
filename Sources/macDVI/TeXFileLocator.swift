@@ -129,7 +129,8 @@ enum TeXFileLocator {
     }
 
     static func findFile(named fileName: String, format: String) -> String? {
-        let cacheKey = "\(format):\(fileName)"
+        let lowerFormat = format.lowercased()
+        let cacheKey = "\(lowerFormat):\(fileName)"
         lock.lock()
         if let cached = cache[cacheKey] {
             lock.unlock()
@@ -137,23 +138,58 @@ enum TeXFileLocator {
         }
         lock.unlock()
 
-        // Check standard directories first
-        let targetName = fileName.contains(".") ? fileName : "\(fileName).\(format)"
-        for dir in standardSearchDirectories {
-            let candidate = dir.appendingPathComponent(targetName)
-            if FileManager.default.fileExists(atPath: candidate.path) {
-                lock.lock()
-                cache[cacheKey] = candidate.path
-                lock.unlock()
-                return candidate.path
+        if (lowerFormat == "pk" || lowerFormat == "gf"), !fileName.contains(".") {
+            let preferredSuffixes = [
+                "600\(lowerFormat)",
+                lowerFormat,
+                "1200\(lowerFormat)",
+                "300\(lowerFormat)",
+                "2400\(lowerFormat)"
+            ]
+            for suffix in preferredSuffixes {
+                let candidateName = "\(fileName).\(suffix)"
+                for dir in standardSearchDirectories {
+                    let candidate = dir.appendingPathComponent(candidateName)
+                    if FileManager.default.fileExists(atPath: candidate.path) {
+                        lock.lock()
+                        cache[cacheKey] = candidate.path
+                        lock.unlock()
+                        return candidate.path
+                    }
+                }
+                if let indexed = findInLsR(named: candidateName) {
+                    lock.lock()
+                    cache[cacheKey] = indexed
+                    lock.unlock()
+                    return indexed
+                }
             }
-        }
 
-        if let indexed = findInLsR(named: targetName) {
-            lock.lock()
-            cache[cacheKey] = indexed
-            lock.unlock()
-            return indexed
+            if let closest = findClosestResolutionInIndex(baseName: fileName, format: lowerFormat) {
+                lock.lock()
+                cache[cacheKey] = closest
+                lock.unlock()
+                return closest
+            }
+        } else {
+            // Check standard directories first
+            let targetName = fileName.contains(".") ? fileName : "\(fileName).\(format)"
+            for dir in standardSearchDirectories {
+                let candidate = dir.appendingPathComponent(targetName)
+                if FileManager.default.fileExists(atPath: candidate.path) {
+                    lock.lock()
+                    cache[cacheKey] = candidate.path
+                    lock.unlock()
+                    return candidate.path
+                }
+            }
+
+            if let indexed = findInLsR(named: targetName) {
+                lock.lock()
+                cache[cacheKey] = indexed
+                lock.unlock()
+                return indexed
+            }
         }
 
         let formatArg = "--format=\(format)"
@@ -281,6 +317,46 @@ enum TeXFileLocator {
         return "/usr/bin/env"
     }
 
+    private static func isIndexedExtension(_ ext: String) -> Bool {
+        if indexedExtensions.contains(ext) {
+            return true
+        }
+        return parseResolutionExtension(ext, suffix: "pk") != nil
+            || parseResolutionExtension(ext, suffix: "gf") != nil
+    }
+
+    private static func parseResolutionExtension(_ ext: String, suffix: String) -> Int? {
+        guard ext.count > suffix.count, ext.hasSuffix(suffix) else {
+            return nil
+        }
+        let prefix = ext.dropLast(suffix.count)
+        guard prefix.allSatisfy(\.isASCII), prefix.allSatisfy(\.isNumber) else {
+            return nil
+        }
+        return Int(prefix)
+    }
+
+    private static func findClosestResolutionInIndex(baseName: String, format: String) -> String? {
+        let lowerPrefix = "\(baseName.lowercased())."
+        let index = loadLsRIndex()
+        let fm = FileManager.default
+        var best: (distance: Int, path: String)?
+
+        for (key, path) in index {
+            guard key.hasPrefix(lowerPrefix) else { continue }
+            let ext = String(key.dropFirst(lowerPrefix.count))
+            guard let dpi = parseResolutionExtension(ext, suffix: format),
+                  fm.fileExists(atPath: path) else {
+                continue
+            }
+            let distance = abs(dpi - 600)
+            if best == nil || distance < best!.distance {
+                best = (distance, path)
+            }
+        }
+        return best?.path
+    }
+
     private static func findInLsR(named fileName: String) -> String? {
         let index = loadLsRIndex()
         guard let candidate = index[fileName] ?? index[fileName.lowercased()],
@@ -300,17 +376,47 @@ enum TeXFileLocator {
 
         let fm = FileManager.default
         var lsRFiles: [String] = []
+        var fontTreeRoots: [String] = []
         let texliveRoot = "/usr/local/texlive"
         if let subdirs = try? fm.contentsOfDirectory(atPath: texliveRoot) {
             for sub in subdirs.sorted().reversed() {
                 lsRFiles.append("\(texliveRoot)/\(sub)/texmf-var/ls-R")
                 lsRFiles.append("\(texliveRoot)/\(sub)/texmf-dist/ls-R")
+                for kind in ["pk", "gf", "tfm"] {
+                    fontTreeRoots.append("\(texliveRoot)/\(sub)/texmf-var/fonts/\(kind)")
+                }
             }
         }
         lsRFiles.append("/Library/TeX/Root/texmf-dist/ls-R")
         lsRFiles.append("/opt/homebrew/share/texmf-dist/ls-R")
+        for kind in ["pk", "gf"] {
+            fontTreeRoots.append("/Library/TeX/Root/texmf-var/fonts/\(kind)")
+            fontTreeRoots.append("/opt/homebrew/share/texmf-var/fonts/\(kind)")
+        }
+
+        let home = NSHomeDirectory()
+        if let homeEntries = try? fm.contentsOfDirectory(atPath: home) {
+            for entry in homeEntries.filter({ $0.hasPrefix(".texlive") }).sorted().reversed() {
+                for kind in ["pk", "gf", "tfm"] {
+                    fontTreeRoots.append("\(home)/\(entry)/texmf-var/fonts/\(kind)")
+                }
+            }
+        }
+        for kind in ["pk", "gf", "tfm"] {
+            fontTreeRoots.append("\(home)/Library/texmf/fonts/\(kind)")
+        }
 
         var index: [String: String] = [:]
+        func recordFile(name: String, fullPath: String) {
+            if index[name] == nil {
+                index[name] = fullPath
+            }
+            let lower = name.lowercased()
+            if index[lower] == nil {
+                index[lower] = fullPath
+            }
+        }
+
         for lsRPath in lsRFiles {
             guard fm.fileExists(atPath: lsRPath),
                   let content = try? String(contentsOfFile: lsRPath, encoding: .utf8) else {
@@ -336,17 +442,27 @@ enum TeXFileLocator {
                     return
                 }
                 let ext = (line as NSString).pathExtension.lowercased()
-                guard indexedExtensions.contains(ext) else {
+                guard isIndexedExtension(ext) else {
                     return
                 }
                 let fullPath = (currentDir as NSString).appendingPathComponent(line)
-                if index[line] == nil {
-                    index[line] = fullPath
+                recordFile(name: line, fullPath: fullPath)
+            }
+        }
+
+        for treeRoot in fontTreeRoots {
+            guard fm.fileExists(atPath: treeRoot),
+                  let enumerator = fm.enumerator(atPath: treeRoot) else {
+                continue
+            }
+            while let relPath = enumerator.nextObject() as? String {
+                let ext = (relPath as NSString).pathExtension.lowercased()
+                guard isIndexedExtension(ext) else {
+                    continue
                 }
-                let lower = line.lowercased()
-                if index[lower] == nil {
-                    index[lower] = fullPath
-                }
+                let fileName = (relPath as NSString).lastPathComponent
+                let fullPath = (treeRoot as NSString).appendingPathComponent(relPath)
+                recordFile(name: fileName, fullPath: fullPath)
             }
         }
 

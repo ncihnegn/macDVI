@@ -385,7 +385,7 @@ final class PKFontProvider {
             ? [definition.name]
             : [definition.area + definition.name, definition.name]
 
-        let extensions = ["pk", "600pk", "300pk", "1200pk"]
+        let extensions = ["600pk", "pk", "1200pk", "300pk", "2400pk"]
         for directory in searchDirectories {
             for base in baseNames {
                 for ext in extensions {
