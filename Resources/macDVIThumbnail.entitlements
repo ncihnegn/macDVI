@@ -12,6 +12,14 @@
         <string>/usr/local/texlive/</string>
         <string>/Library/TeX/</string>
         <string>/opt/homebrew/share/texmf-dist/</string>
+        <string>/opt/homebrew/share/texmf-var/</string>
+    </array>
+    <key>com.apple.security.temporary-exception.files.home-relative-path.read-only</key>
+    <array>
+        <string>/.texlive2026/</string>
+        <string>/.texlive2025/</string>
+        <string>/.texlive2024/</string>
+        <string>/Library/texmf/</string>
     </array>
 </dict>
 </plist>
