@@ -687,6 +687,13 @@ final class DocumentPane: NSObject {
         pinToContainer(pv)
         contentContainer.layoutSubtreeIfNeeded()
 
+        // Fonts the PDF only names but does not embed have no glyphs to draw,
+        // so their text silently disappears; say so instead of showing blanks.
+        let nonEmbeddedFontWarnings = PDFFontInspector.nonEmbeddedFontWarnings(in: url)
+        if !nonEmbeddedFontWarnings.isEmpty {
+            showWarnings(nonEmbeddedFontWarnings)
+        }
+
         let targetIndex: Int
         if let initialPage, initialPage >= 0, let count = document?.pageCount, initialPage < count {
             targetIndex = initialPage
@@ -944,7 +951,7 @@ final class DocumentPane: NSObject {
             hideWarningBar()
             return
         }
-        let missingFonts = extractMissingFontNames(from: warnings)
+        let missingFonts = extractMissingFontNames(from: warnings.filter { $0.contains("was not found") })
         let summary: String
         if !missingFonts.isEmpty {
             if missingFonts.count == 1 {
