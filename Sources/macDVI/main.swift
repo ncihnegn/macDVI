@@ -4,6 +4,80 @@ import PDFKit
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 
+func formatPointSize(_ size: CGSize) -> String {
+    String(format: "%.0f × %.0f pt", size.width, size.height)
+}
+
+func matchingSnippets(in text: String, query: String, caseSensitive: Bool) -> [String] {
+    guard !query.isEmpty, !text.isEmpty else { return [] }
+    var options: NSString.CompareOptions = [.literal]
+    if !caseSensitive { options.insert(.caseInsensitive) }
+    let nsText = text as NSString
+    var results: [String] = []
+    var searchRange = NSRange(location: 0, length: nsText.length)
+    while searchRange.length > 0 {
+        let found = nsText.range(of: query, options: options, range: searchRange)
+        guard found.location != NSNotFound, found.length > 0 else { break }
+        results.append(nsText.substring(with: found))
+        let nextLocation = found.location + found.length
+        guard nextLocation < nsText.length else { break }
+        searchRange = NSRange(location: nextLocation, length: nsText.length - nextLocation)
+    }
+    return results
+}
+
+func renderWebPage(
+    content: WebDocumentView.Content,
+    viewport: CGSize,
+    pageNumber: Int,
+    outURL: URL
+) throws {
+    let application = NSApplication.shared
+    application.setActivationPolicy(.accessory)
+
+    var finished = false
+    var renderedImage: NSImage?
+    guard let renderer = OffscreenWebRenderer(
+        content: content,
+        viewport: viewport,
+        onBeforeSnapshot: {
+            if pageNumber > 1 {
+                OffscreenRenderState.scrollToPage(pageNumber)
+            }
+        },
+        completion: { image in
+            renderedImage = image
+            finished = true
+        }
+    ) else {
+        throw NSError(domain: "macDVI", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid viewport" ])
+    }
+    OffscreenRenderState.activeRenderer = renderer
+    renderer.failAfter(25)
+
+    let deadline = Date().addingTimeInterval(30)
+    while !finished && Date() < deadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+
+    guard finished, let image = renderedImage,
+          let tiff = image.tiffRepresentation,
+          let rep = NSBitmapImageRep(data: tiff),
+          let png = rep.representation(using: NSBitmapImageRep.FileType.png, properties: [:]) else {
+        throw NSError(domain: "macDVI", code: 2, userInfo: [NSLocalizedDescriptionKey: "could not snapshot the rendered page"])
+    }
+    try png.write(to: outURL)
+    print("Rendered page \(pageNumber) to \(outURL.path)")
+}
+
+enum OffscreenRenderState {
+    static var activeRenderer: OffscreenWebRenderer?
+    static func scrollToPage(_ page: Int) {
+        activeRenderer?.scrollToPage(page)
+    }
+}
+
+
 if let inspectIndex = arguments.firstIndex(of: "--inspect") {
     var inspectArguments = arguments
     inspectArguments.remove(at: inspectIndex)
@@ -44,6 +118,55 @@ if let inspectIndex = arguments.firstIndex(of: "--inspect") {
             if let firstPage = pdfDoc.page(at: 0) {
                 let bounds = firstPage.bounds(for: .mediaBox)
                 print("Page 1 size: \(bounds.width) x \(bounds.height) pt")
+            }
+            exit(0)
+        }
+
+        if SVGDocumentLoader.isSVG(url: url) {
+            let svg = try SVGDocumentLoader.load(url: url)
+            print("SVG: \(url.lastPathComponent)")
+            print("Size: \(formatPointSize(svg.intrinsicSize))")
+            if let box = svg.viewBox {
+                print("viewBox: \(box.minX) \(box.minY) \(box.width) \(box.height)")
+            }
+            let lines = svg.extractedText.split(separator: "\n")
+            print("Text elements: \(lines.count)")
+            if !svg.extractedText.isEmpty {
+                print("Text:\n  " + lines.map(String.init).joined(separator: "\n  "))
+            }
+            if !svg.warnings.isEmpty {
+                print("Warnings (\(svg.warnings.count)):")
+                for warning in svg.warnings {
+                    print("  \(warning)")
+                }
+            }
+            exit(0)
+        }
+
+        if MarkdownDocumentLoader.isMarkdown(url: url) {
+            let markdown = try MarkdownDocumentLoader.load(url: url)
+            print("Markdown: \(url.lastPathComponent)")
+            if let title = markdown.title {
+                print("Title: \(title)")
+            }
+            if !markdown.frontmatter.isEmpty {
+                print("Frontmatter:")
+                for entry in markdown.frontmatter {
+                    print("  \(entry.key): \(entry.value)")
+                }
+            }
+            print("Headings (\(markdown.headings.count)):")
+            for heading in markdown.headings {
+                let hashes = String(repeating: "#", count: heading.level)
+                print("  \(hashes) \(heading.text) [#\(heading.slug)]")
+            }
+            print("Words: \(markdown.wordCount)")
+            print("Math: \(markdown.inlineMathCount) inline, \(markdown.displayMathCount) display")
+            if !markdown.warnings.isEmpty {
+                print("Warnings (\(markdown.warnings.count)):")
+                for warning in markdown.warnings {
+                    print("  \(warning)")
+                }
             }
             exit(0)
         }
@@ -99,9 +222,39 @@ if let renderIndex = arguments.firstIndex(of: "--render-page") {
         exit(64)
     }
     let docURL = URL(fileURLWithPath: renderArgs[0])
-    let outURL = URL(fileURLWithPath: renderArgs[2])
-    do {
-        if DVIDocumentLoader.isPDF(url: docURL) {
+        let outURL = URL(fileURLWithPath: renderArgs[2])
+        do {
+            if SVGDocumentLoader.isSVG(url: docURL) {
+                guard pageNum == 1 else {
+                    FileHandle.standardError.write(Data("page out of bounds\n".utf8))
+                    exit(1)
+                }
+                let svg = try SVGDocumentLoader.load(url: docURL)
+                try renderWebPage(
+                    content: .svg(svg),
+                    viewport: CGSize(width: 1000, height: 900),
+                    pageNumber: pageNum,
+                    outURL: outURL
+                )
+                exit(0)
+            }
+
+            if MarkdownDocumentLoader.isMarkdown(url: docURL) {
+                guard pageNum >= 1 else {
+                    FileHandle.standardError.write(Data("page out of bounds\n".utf8))
+                    exit(1)
+                }
+                let markdown = try MarkdownDocumentLoader.load(url: docURL)
+                try renderWebPage(
+                    content: .markdown(markdown),
+                    viewport: CGSize(width: 1000, height: 1400),
+                    pageNumber: pageNum,
+                    outURL: outURL
+                )
+                exit(0)
+            }
+
+            if DVIDocumentLoader.isPDF(url: docURL) {
             guard let pdfDoc = PDFDocument(url: docURL) else {
                 FileHandle.standardError.write(Data("could not open PDF file\n".utf8))
                 exit(1)
@@ -164,6 +317,10 @@ if let loadTestIndex = arguments.firstIndex(of: "--load-test") {
             print("Loaded via \(conversion.converterName): \(conversion.pdfURL.path)")
         case .native(let document):
             print("Loaded natively: \(document.pages.count) page(s)")
+        case .svg(let document):
+            print("Loaded SVG: \(formatPointSize(document.intrinsicSize))")
+        case .markdown(let document):
+            print("Loaded Markdown: \(document.headings.count) heading(s), \(document.wordCount) word(s), \(document.mathCount) math span(s)")
         }
         exit(0)
     } catch {
@@ -184,6 +341,37 @@ if let searchTestIndex = arguments.firstIndex(of: "--test-search") {
     let caseSensitive = searchArgs.contains("--case-sensitive")
 
     let url = URL(fileURLWithPath: filePath)
+
+    if SVGDocumentLoader.isSVG(url: url) {
+        do {
+            let svg = try SVGDocumentLoader.load(url: url)
+            let matches = matchingSnippets(in: svg.extractedText, query: query, caseSensitive: caseSensitive)
+            print("SVG search for '\(query)' found \(matches.count) match(es):")
+            for (index, snippet) in matches.enumerated() {
+                print("  [\(index + 1)] '\(snippet)'")
+            }
+            exit(0)
+        } catch {
+            print("SVG search error: \(error.localizedDescription)")
+            exit(1)
+        }
+    }
+
+    if MarkdownDocumentLoader.isMarkdown(url: url) {
+        do {
+            let markdown = try MarkdownDocumentLoader.load(url: url)
+            let matches = matchingSnippets(in: markdown.plainText, query: query, caseSensitive: caseSensitive)
+            print("Markdown search for '\(query)' found \(matches.count) match(es):")
+            for (index, snippet) in matches.enumerated() {
+                print("  [\(index + 1)] '\(snippet)'")
+            }
+            exit(0)
+        } catch {
+            print("Markdown search error: \(error.localizedDescription)")
+            exit(1)
+        }
+    }
+
     if DVIDocumentLoader.isPDF(url: url) {
         guard let pdfDoc = PDFDocument(url: url) else {
             print("Failed to load PDF: \(url.path)")
