@@ -26,6 +26,7 @@ rm -rf "$APP"
 mkdir -p "$MACOS" "$RESOURCES" "$APPEX_MACOS" "$PREVIEW_MACOS"
 cp ".build/release/macDVI" "$MACOS/macDVI"
 cp "$ICON" "$RESOURCES/macDVI.icns"
+cp -R "$ROOT/Resources/KaTeX" "$RESOURCES/KaTeX"
 
 SHARED_RENDER_SOURCES=(
     "$ROOT/Sources/macDVI/DVIModel.swift"
