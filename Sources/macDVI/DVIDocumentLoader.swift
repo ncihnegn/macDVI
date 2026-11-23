@@ -4,6 +4,8 @@ import PDFKit
 enum DVIDocumentLoadResult {
     case pdf(PDFConversion)
     case native(DVIDocument)
+    case svg(SVGDocument)
+    case markdown(MarkdownDocument)
 }
 
 struct PDFConversion {
@@ -60,6 +62,14 @@ enum DVIDocumentLoader {
         return prefix.dropFirst(start).starts(with: [0x25, 0x50, 0x44, 0x46, 0x2D]) // %PDF-
     }
 
+    static func isSVG(url: URL) -> Bool {
+        SVGDocumentLoader.isSVG(url: url)
+    }
+
+    static func isMarkdown(url: URL) -> Bool {
+        MarkdownDocumentLoader.isMarkdown(url: url)
+    }
+
     static func load(url: URL) throws -> DVIDocumentLoadResult {
         if isPDF(url: url) {
             guard FileManager.default.fileExists(atPath: url.path) else {
@@ -84,6 +94,14 @@ enum DVIDocumentLoader {
                 )
             }
             return .pdf(PDFConversion(pdfURL: url, converterName: "PDFKit", log: ""))
+        }
+
+        if isSVG(url: url) {
+            return .svg(try SVGDocumentLoader.load(url: url))
+        }
+
+        if isMarkdown(url: url) {
+            return .markdown(try MarkdownDocumentLoader.load(url: url))
         }
 
         let ext = url.pathExtension.lowercased()
