@@ -162,6 +162,10 @@ final class DocumentWindowController: NSWindowController {
             self?.statusField.stringValue = "SyncTeX → \(fileName):\(result.line):\(result.column)"
         }
 
+        pane.onOpenLinkedDocument = { url in
+            (NSApp.delegate as? AppDelegate)?.openDocument(at: url)
+        }
+
         pane.onDocumentReloaded = { [weak self] reloadedPane in
             guard let self else { return }
             self.updateStatusForCurrentDocument()
@@ -178,7 +182,7 @@ final class DocumentWindowController: NSWindowController {
     }
 
     private func showPlaceholder() {
-        let label = NSTextField(labelWithString: "Open a DVI, XDV, PostScript, or PDF file")
+        let label = NSTextField(labelWithString: "Open a DVI, XDV, PostScript, PDF, SVG, or Markdown file")
         label.font = NSFont.systemFont(ofSize: 18, weight: .medium)
         label.textColor = .secondaryLabelColor
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -271,9 +275,7 @@ final class DocumentWindowController: NSWindowController {
 
     @objc func openDocument(_ sender: Any?) {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = ["dvi", "xdv", "ps", "eps", "pdf"].compactMap {
-            UTType(filenameExtension: $0)
-        }
+        panel.allowedContentTypes = SupportedDocumentTypes.allowedContentTypes
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.beginSheetModal(for: window!) { [weak self] response in
@@ -334,9 +336,7 @@ final class DocumentWindowController: NSWindowController {
     @objc func openSideBySide(_ sender: Any?) {
         let panel = NSOpenPanel()
         panel.title = "Select Document for Side by Side View"
-        panel.allowedContentTypes = ["dvi", "xdv", "ps", "eps", "pdf"].compactMap {
-            UTType(filenameExtension: $0)
-        }
+        panel.allowedContentTypes = SupportedDocumentTypes.allowedContentTypes
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.beginSheetModal(for: window!) { [weak self] response in
@@ -855,9 +855,9 @@ final class DocumentWindowController: NSWindowController {
             window?.representedURL = nil
 
             var parts: [String] = []
-            parts.append("\(primaryURL.lastPathComponent) (Page \(pCurrent)/\(pTotal))")
+            parts.append("\(primaryURL.lastPathComponent) (\(primaryPane.statusDescriptor ?? "Page \(pCurrent)/\(pTotal)"))")
             parts.append("↔")
-            parts.append("\(secURL.lastPathComponent) (Page \(sCurrent)/\(sTotal))")
+            parts.append("\(secURL.lastPathComponent) (\(secondary.statusDescriptor ?? "Page \(sCurrent)/\(sTotal)"))")
             parts.append("\(Int((pZoom * 100).rounded()))%")
             if isSyncLocked {
                 let offsetStr = abs(alignmentOffset) < 0.05 ? "aligned" : String(format: "%+.1fp", alignmentOffset)
@@ -892,7 +892,9 @@ final class DocumentWindowController: NSWindowController {
             window?.representedURL = primaryURL
 
             var parts: [String] = []
-            if pTotal > 0 {
+            if let descriptor = primaryPane.statusDescriptor {
+                parts.append(descriptor)
+            } else if pTotal > 0 {
                 if isTwoPageView && pTotal > 1 {
                     let second = min(pCurrent + 1, pTotal)
                     if second > pCurrent {
@@ -954,7 +956,7 @@ extension DocumentWindowController: NSMenuItemValidation {
         }
         if menuItem.action == #selector(fitHeight(_:)) || menuItem.action == #selector(zoomToFitHeight(_:)) {
             menuItem.state = (focusedPane.autoScaleMode == .height) ? .on : .off
-            return currentURL != nil
+            return currentURL != nil && !focusedPane.isMarkdownDocument
         }
         if menuItem.action == #selector(actualSize(_:)) {
             menuItem.state = (focusedPane.autoScaleMode == .none && abs(focusedPane.zoomFactor - 1.0) < 0.001) ? .on : .off
@@ -966,11 +968,11 @@ extension DocumentWindowController: NSMenuItemValidation {
         }
         if menuItem.action == #selector(setTwoPagesMode(_:)) {
             menuItem.state = isTwoPageView ? .on : .off
-            return currentURL != nil
+            return currentURL != nil && !focusedPane.isWebDocument
         }
         if menuItem.action == #selector(toggleTwoPageView(_:)) {
             menuItem.state = isTwoPageView ? .on : .off
-            return currentURL != nil
+            return currentURL != nil && !focusedPane.isWebDocument
         }
         if menuItem.action == #selector(openSideBySide(_:)) {
             return currentURL != nil
@@ -998,6 +1000,9 @@ extension DocumentWindowController: NSMenuItemValidation {
         if menuItem.action == #selector(previousPage(_:)) {
             return canGoPreviousPage
         }
+        if menuItem.action == #selector(goToPage(_:)) || menuItem.action == #selector(jumpToTeXSource(_:)) {
+            return currentURL != nil && !focusedPane.isWebDocument
+        }
         return true
     }
 }
@@ -1023,7 +1028,7 @@ extension DocumentWindowController: NSToolbarDelegate {
         case .openDocument:
             item.label = "Open"
             item.paletteLabel = "Open Document"
-            item.toolTip = "Open a DVI, XDV, PostScript, or PDF file"
+            item.toolTip = "Open a DVI, XDV, PostScript, PDF, SVG, or Markdown file"
             item.image = NSImage(systemSymbolName: "doc.badge.plus", accessibilityDescription: "Open")
             item.action = #selector(openDocument(_:))
         case .reloadDocument:

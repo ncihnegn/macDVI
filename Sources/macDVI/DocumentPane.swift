@@ -15,6 +15,24 @@ final class DocumentPane: NSObject {
     private(set) var pdfView: PDFView?
     private(set) var dviView: DVIDocumentView?
     private(set) var scrollView: NSScrollView?
+    private(set) var webView: WebDocumentView?
+
+    var isWebDocument: Bool { webView != nil }
+    var isSVGDocument: Bool { webView?.isSVG ?? false }
+    var isMarkdownDocument: Bool { webView?.isMarkdown ?? false }
+
+    /// Short description of a single-page image (SVG size) or the reading progress
+    /// of a reflowable document, used by the status bar and the pane badge.
+    var statusDescriptor: String? {
+        guard let webView else { return nil }
+        if let size = webView.svgIntrinsicSize {
+            return "\(Int(size.width.rounded())) × \(Int(size.height.rounded()))"
+        }
+        let percent = Int((webView.scrollFraction * 100).rounded())
+        if percent <= 0 { return "Top" }
+        if percent >= 100 { return "End" }
+        return "\(percent)%"
+    }
 
     private var pdfPageChangeObserver: NSObjectProtocol?
     private var pdfScaleChangeObserver: NSObjectProtocol?
@@ -40,6 +58,9 @@ final class DocumentPane: NSObject {
     var warnings: [String] {
         if !currentWarnings.isEmpty {
             return currentWarnings
+        }
+        if let webView {
+            return webView.content.warnings
         }
         return dviView?.document?.warnings ?? []
     }
@@ -75,15 +96,18 @@ final class DocumentPane: NSObject {
             guard autoScaleMode != .none else {
                 pdfView?.autoScales = false
                 dviView?.autoScaleMode = .none
+                webView?.autoScaleMode = .none
                 return
             }
             switch autoScaleMode {
             case .width:
                 if let pv = pdfView { applyPDFZoomToFitWidth(pv) }
                 dviView?.autoScaleMode = .width
+                webView?.autoScaleMode = .width
             case .height:
                 if let pv = pdfView { applyPDFZoomToFitHeight(pv) }
                 dviView?.autoScaleMode = .height
+                webView?.autoScaleMode = .height
             case .none:
                 break
             }
@@ -135,6 +159,7 @@ final class DocumentPane: NSObject {
     var onScaleChange: ((DocumentPane) -> Void)?
     var onSyncTeXBackward: ((SyncTeXResult) -> Void)?
     var onDocumentReloaded: ((DocumentPane) -> Void)?
+    var onOpenLinkedDocument: ((URL) -> Void)?
 
     private(set) var fileWatcher: DocumentFileWatcher?
     private(set) var isReloading = false
@@ -353,9 +378,11 @@ final class DocumentPane: NSObject {
         case .width:
             if let pv = pdfView { applyPDFZoomToFitWidth(pv) }
             if let dv = dviView { dv.applyZoomToFitWidth() }
+            webView?.applyAutoScale()
         case .height:
             if let pv = pdfView { applyPDFZoomToFitHeight(pv) }
             if let dv = dviView { dv.applyZoomToFitHeight() }
+            webView?.applyAutoScale()
         case .none:
             break
         }
@@ -397,6 +424,7 @@ final class DocumentPane: NSObject {
         } else {
             stopFileWatcher()
         }
+        webView?.applyBackground()
     }
 
     func setupFileWatcher(for url: URL) {
@@ -431,18 +459,21 @@ final class DocumentPane: NSObject {
                 guard let self else { return }
                 switch result {
                 case .success(let loadResult):
-                    switch loadResult {
-                    case .pdf(let conversion):
-                        self.showPDF(url: conversion.pdfURL, originalURL: url)
-                    case .native(let document):
-                        self.showNative(document: document)
+                    self.present(
+                        loadResult,
+                        originalURL: url,
+                        initialPosition: nil,
+                        initialPage: nil,
+                        initialZoom: nil,
+                        initialMode: nil
+                    ) {
+                        self.updateBadge()
+                        if self.isFindBarVisible && !self.searchQuery.isEmpty {
+                            self.performSearch(query: self.searchQuery, caseSensitive: self.isCaseSensitive)
+                        }
+                        self.setupFileWatcher(for: url)
+                        completion(.success(loadResult))
                     }
-                    self.updateBadge()
-                    if self.isFindBarVisible && !self.searchQuery.isEmpty {
-                        self.performSearch(query: self.searchQuery, caseSensitive: self.isCaseSensitive)
-                    }
-                    self.setupFileWatcher(for: url)
-                    completion(.success(loadResult))
                 case .failure(let error):
                     self.showError(error)
                     completion(.failure(error))
@@ -500,36 +531,25 @@ final class DocumentPane: NSObject {
                 SyncTeXService.shared.invalidate(for: url)
                 self.dviSearchEngine.clearCache()
 
-                switch loadResult {
-                case .pdf(let conversion):
-                    self.showPDF(
-                        url: conversion.pdfURL,
-                        originalURL: url,
-                        initialPosition: savedPosition,
-                        initialPage: savedPage,
-                        initialZoom: savedZoom,
-                        initialMode: savedMode
-                    )
-                case .native(let document):
-                    self.showNative(
-                        document: document,
-                        initialPosition: savedPosition,
-                        initialPage: savedPage,
-                        initialZoom: savedZoom,
-                        initialMode: savedMode
-                    )
+                self.present(
+                    loadResult,
+                    originalURL: url,
+                    initialPosition: savedPosition,
+                    initialPage: savedPage,
+                    initialZoom: savedZoom,
+                    initialMode: savedMode
+                ) {
+                    self.updateBadge()
+
+                    if wasFindVisible && !savedQuery.isEmpty {
+                        self.performSearch(query: savedQuery, caseSensitive: savedCase)
+                    }
+
+                    self.onPageChange?(self)
+                    self.onScaleChange?(self)
+                    self.onDocumentReloaded?(self)
+                    completion?(.success(loadResult))
                 }
-
-                self.updateBadge()
-
-                if wasFindVisible && !savedQuery.isEmpty {
-                    self.performSearch(query: savedQuery, caseSensitive: savedCase)
-                }
-
-                self.onPageChange?(self)
-                self.onScaleChange?(self)
-                self.onDocumentReloaded?(self)
-                completion?(.success(loadResult))
 
             case .failure(let error):
                 if !isAutomatic {
@@ -570,6 +590,141 @@ final class DocumentPane: NSObject {
                         completion(.failure(error))
                     }
                 }
+            }
+        }
+    }
+
+    private func present(
+        _ loadResult: DVIDocumentLoadResult,
+        originalURL: URL,
+        initialPosition: Double?,
+        initialPage: Int?,
+        initialZoom: CGFloat?,
+        initialMode: AutoScaleMode?,
+        completion: @escaping () -> Void
+    ) {
+        switch loadResult {
+        case .pdf(let conversion):
+            showPDF(
+                url: conversion.pdfURL,
+                originalURL: originalURL,
+                initialPosition: initialPosition,
+                initialPage: initialPage,
+                initialZoom: initialZoom,
+                initialMode: initialMode
+            )
+            completion()
+        case .native(let document):
+            showNative(
+                document: document,
+                initialPosition: initialPosition,
+                initialPage: initialPage,
+                initialZoom: initialZoom,
+                initialMode: initialMode
+            )
+            completion()
+        case .svg(let document):
+            showWeb(
+                content: .svg(document),
+                originalURL: originalURL,
+                initialPosition: initialPosition,
+                initialZoom: initialZoom,
+                initialMode: initialMode,
+                completion: completion
+            )
+        case .markdown(let document):
+            showWeb(
+                content: .markdown(document),
+                originalURL: originalURL,
+                initialPosition: initialPosition,
+                initialZoom: initialZoom,
+                initialMode: initialMode,
+                completion: completion
+            )
+        }
+    }
+
+    private func showWeb(
+        content: WebDocumentView.Content,
+        originalURL: URL,
+        initialPosition: Double?,
+        initialZoom: CGFloat?,
+        initialMode: AutoScaleMode?,
+        completion: @escaping () -> Void
+    ) {
+        if let initialMode {
+            self.autoScaleMode = initialMode
+        }
+        cleanUpObservers()
+        pdfView = nil
+        dviView = nil
+        scrollView = nil
+        hideWarningBar()
+
+        let wv = WebDocumentView(content: content)
+        wv.translatesAutoresizingMaskIntoConstraints = false
+        webView = wv
+        wv.autoScaleMode = autoScaleMode
+
+        if !content.warnings.isEmpty {
+            showWarnings(content.warnings)
+        }
+
+        wv.onMouseDown = { [weak self] in
+            guard let self else { return }
+            self.onPaneActivated?(self)
+        }
+        wv.onPageDown = { [weak self] in self?.pageDown(nil) }
+        wv.onPageUp = { [weak self] in self?.pageUp(nil) }
+        wv.onScroll = { [weak self] in
+            guard let self, !self.isRestoringPage else { return }
+            self.saveCurrentPage()
+            self.updateBadge()
+            self.schedulePageSettleRecording()
+            self.onScroll?(self)
+            self.onPageChange?(self)
+        }
+        wv.onLinkActivated = { [weak self] url in
+            self?.onOpenLinkedDocument?(url)
+        }
+        wv.onZoomChange = { [weak self] in
+            guard let self else { return }
+            self.onScaleChange?(self)
+        }
+
+        replaceContent(with: wv)
+        pinToContainer(wv)
+        contentContainer.layoutSubtreeIfNeeded()
+
+        isRestoringPage = true
+        let savedFraction = content.isSVG
+            ? nil
+            : DocumentHistoryStore.lastViewedScrollFraction(for: originalURL)
+
+        wv.onReady = { [weak self, weak wv] in
+            guard let self, let wv else { return }
+            if let initialZoom, initialZoom > 0, self.autoScaleMode == .none {
+                wv.setZoom(initialZoom)
+            }
+            if self.autoScaleMode != .none {
+                wv.applyAutoScale()
+            }
+            if let initialPosition {
+                wv.scrollToContinuousPosition(initialPosition)
+            } else if let savedFraction, savedFraction > 0.001 {
+                wv.scrollToFraction(savedFraction)
+            } else {
+                wv.scrollToTop()
+            }
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isRestoringPage = false
+                self.navigationHistory.clear()
+                self.navigationHistory.record(pageNumber: self.currentPageNumber)
+                self.updateBadge()
+                self.onScaleChange?(self)
+                completion()
             }
         }
     }
@@ -628,6 +783,7 @@ final class DocumentPane: NSObject {
         let pv = MacDVIPDFView()
         self.pdfView = pv
         self.dviView = nil
+        self.webView = nil
         self.scrollView = nil
 
         pv.onCommandClick = { [weak self] pagePoint, page in
@@ -824,6 +980,7 @@ final class DocumentPane: NSObject {
         hideWarningBar()
         cleanUpObservers()
         self.pdfView = nil
+        self.webView = nil
 
         let sv = NSScrollView()
         sv.translatesAutoresizingMaskIntoConstraints = false
@@ -1042,6 +1199,10 @@ final class DocumentPane: NSObject {
 
     func saveCurrentPage() {
         guard let currentURL, !isRestoringPage else { return }
+        if let webView {
+            DocumentHistoryStore.setLastViewedScrollFraction(webView.scrollFraction, for: currentURL)
+            return
+        }
         let index = currentPageIndex
         if index >= 0 {
             DocumentHistoryStore.setLastViewedPage(index, for: currentURL)
@@ -1049,6 +1210,21 @@ final class DocumentPane: NSObject {
     }
 
     func updateBadge() {
+        if let webView {
+            if let size = webView.svgIntrinsicSize {
+                pageBadge.stringValue = "\(Int(size.width.rounded())) × \(Int(size.height.rounded()))"
+            } else {
+                let percent = Int((webView.scrollFraction * 100).rounded())
+                if percent <= 0 {
+                    pageBadge.stringValue = "Top"
+                } else if webView.scrollFraction >= 0.999 {
+                    pageBadge.stringValue = "End"
+                } else {
+                    pageBadge.stringValue = "\(percent)%"
+                }
+            }
+            return
+        }
         let total = totalPages
         let current = currentPageNumber
         guard total > 0 else {
@@ -1072,6 +1248,8 @@ final class DocumentPane: NSObject {
             containerView.window?.makeFirstResponder(pv)
         } else if let dv = dviView {
             containerView.window?.makeFirstResponder(dv)
+        } else if let wv = webView {
+            containerView.window?.makeFirstResponder(wv.webView)
         }
     }
 
@@ -1095,6 +1273,7 @@ final class DocumentPane: NSObject {
             dv.autoScaleMode = .none
             dv.zoom = 1.0
         }
+        webView?.actualSize()
         onScaleChange?(self)
     }
 
@@ -1119,6 +1298,7 @@ final class DocumentPane: NSObject {
             dv.autoScaleMode = .width
             dv.applyZoomToFitWidth()
         }
+        webView?.fitWidth()
         onScaleChange?(self)
     }
 
@@ -1132,6 +1312,7 @@ final class DocumentPane: NSObject {
             dv.applyZoomToFitHeight()
             dv.scrollToPage(index: dv.currentPageIndex)
         }
+        webView?.fitHeight()
         onScaleChange?(self)
     }
 
@@ -1144,6 +1325,9 @@ final class DocumentPane: NSObject {
         if let dv = dviView {
             dv.autoScaleMode = .none
             dv.zoom *= multiplier
+        }
+        if let wv = webView {
+            wv.setZoom(wv.zoom * multiplier)
         }
         onScaleChange?(self)
     }
@@ -1208,6 +1392,11 @@ final class DocumentPane: NSObject {
     }
 
     func pageDown(_ sender: Any?) {
+        if let wv = webView {
+            wv.pageDown()
+            updateBadge()
+            return
+        }
         if autoScaleMode == .height || autoScaleMode == .width {
             if let pv = pdfView {
                 if pv.canGoToNextPage {
@@ -1233,6 +1422,11 @@ final class DocumentPane: NSObject {
     }
 
     func pageUp(_ sender: Any?) {
+        if let wv = webView {
+            wv.pageUp()
+            updateBadge()
+            return
+        }
         if autoScaleMode == .height || autoScaleMode == .width {
             if let pv = pdfView {
                 if pv.canGoToPreviousPage {
@@ -1305,6 +1499,9 @@ final class DocumentPane: NSObject {
         if let dv = dviView {
             dv.scrollToTop()
         }
+        if let wv = webView {
+            wv.scrollToTop()
+        }
         updateBadge()
     }
 
@@ -1314,6 +1511,9 @@ final class DocumentPane: NSObject {
         }
         if let dv = dviView {
             dv.scrollToBottom()
+        }
+        if let wv = webView {
+            wv.scrollToBottom()
         }
         updateBadge()
     }
@@ -1341,7 +1541,11 @@ final class DocumentPane: NSObject {
         let clamped = max(min(pageNumber, count), 1)
         let targetIndex = clamped - 1
 
-        if let dv = dviView {
+        if let wv = webView {
+            wv.scrollToContinuousPosition(Double(targetIndex))
+            saveCurrentPage()
+            updateBadge()
+        } else if let dv = dviView {
             dv.scrollToPage(index: targetIndex)
             saveCurrentPage()
             updateBadge()
@@ -1365,6 +1569,9 @@ final class DocumentPane: NSObject {
     }
 
     var currentPageIndex: Int {
+        if let webView {
+            return webView.currentPageIndex
+        }
         if let pv = pdfView, let doc = pv.document {
             if let dest = pv.currentDestination, let destPage = dest.page {
                 let idx = doc.index(for: destPage)
@@ -1385,6 +1592,9 @@ final class DocumentPane: NSObject {
     }
 
     var totalPages: Int {
+        if let webView {
+            return webView.totalPages
+        }
         if let pv = pdfView, let doc = pv.document {
             return doc.pageCount
         } else if let dv = dviView, let doc = dv.document {
@@ -1398,6 +1608,8 @@ final class DocumentPane: NSObject {
             return pv.scaleFactor
         } else if let dv = dviView {
             return dv.zoom
+        } else if let wv = webView {
+            return wv.zoom
         }
         return 1.0
     }
@@ -1405,11 +1617,19 @@ final class DocumentPane: NSObject {
     // MARK: - Synchronized Scrolling Helpers
 
     var continuousPosition: Double? {
+        if let webView {
+            return webView.continuousPosition
+        }
         guard let pos = currentScrollPosition() else { return nil }
         return Double(pos.pageIndex) + Double(pos.progress)
     }
 
     func scrollToContinuousPosition(_ pos: Double) {
+        if let webView {
+            webView.scrollToContinuousPosition(pos)
+            updateBadge()
+            return
+        }
         guard totalPages > 0 else { return }
         let maxPos = Double(max(totalPages - 1, 0))
         let clamped = max(0.0, min(pos, maxPos + 0.999))
@@ -1419,6 +1639,13 @@ final class DocumentPane: NSObject {
     }
 
     func currentScrollPosition() -> (pageIndex: Int, progress: CGFloat)? {
+        if let webView {
+            let pages = webView.totalPages
+            guard pages > 1 else { return (0, 0) }
+            let position = webView.continuousPosition
+            let pageIndex = Int(floor(position))
+            return (pageIndex, CGFloat(position - Double(pageIndex)))
+        }
         if let pv = pdfView, let doc = pv.document {
             if let dest = pv.currentDestination, let destPage = dest.page {
                 let pageIndex = doc.index(for: destPage)
@@ -1439,6 +1666,11 @@ final class DocumentPane: NSObject {
     }
 
     func scrollToPosition(pageIndex: Int, progress: CGFloat) {
+        if let webView {
+            webView.scrollToContinuousPosition(Double(pageIndex) + Double(progress))
+            updateBadge()
+            return
+        }
         if let pv = pdfView, let doc = pv.document {
             let clampedIndex = max(min(pageIndex, doc.pageCount - 1), 0)
             if let page = doc.page(at: clampedIndex) {
@@ -1481,6 +1713,17 @@ final class DocumentPane: NSObject {
     }
 
     func useSelectionForFind() {
+        if let wv = webView {
+            wv.selectedText { [weak self] text in
+                guard let self else { return }
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.showFindBar()
+                if !trimmed.isEmpty {
+                    self.findBar.setQuery(trimmed)
+                }
+            }
+            return
+        }
         var queryToUse: String? = nil
         if let pv = pdfView, let sel = pv.currentSelection?.string, !sel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             queryToUse = sel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1494,6 +1737,9 @@ final class DocumentPane: NSObject {
     }
 
     var totalMatches: Int {
+        if let webView {
+            return webView.matchCount
+        }
         if pdfView != nil {
             return pdfMatches.count
         } else if dviView != nil {
@@ -1546,10 +1792,31 @@ final class DocumentPane: NSObject {
                 jumpToDVIMatch(at: 0)
             }
             findBar.updateMatchStatus(currentIndex: currentMatchIndex, totalMatches: matches.count, hasQuery: true)
+        } else if let wv = webView {
+            dviMatches = []
+            pdfMatches = []
+            wv.find(query: trimmed, caseSensitive: caseSensitive, mode: .set) { [weak self] index, total in
+                guard let self else { return }
+                self.currentMatchIndex = total > 0 ? index : -1
+                self.findBar.updateMatchStatus(currentIndex: index, totalMatches: total, hasQuery: true)
+                if total > 0 {
+                    self.updateBadge()
+                    self.onPageChange?(self)
+                }
+            }
         }
     }
 
     func findNext() {
+        if let wv = webView, !searchQuery.isEmpty {
+            wv.find(query: searchQuery, caseSensitive: isCaseSensitive, mode: .next) { [weak self] index, total in
+                guard let self else { return }
+                self.currentMatchIndex = index
+                self.findBar.updateMatchStatus(currentIndex: index, totalMatches: total, hasQuery: true)
+                self.updateBadge()
+            }
+            return
+        }
         let total = totalMatches
         guard total > 0 else {
             if !isFindBarVisible {
@@ -1564,6 +1831,15 @@ final class DocumentPane: NSObject {
     }
 
     func findPrevious() {
+        if let wv = webView, !searchQuery.isEmpty {
+            wv.find(query: searchQuery, caseSensitive: isCaseSensitive, mode: .previous) { [weak self] index, total in
+                guard let self else { return }
+                self.currentMatchIndex = index
+                self.findBar.updateMatchStatus(currentIndex: index, totalMatches: total, hasQuery: true)
+                self.updateBadge()
+            }
+            return
+        }
         let total = totalMatches
         guard total > 0 else {
             if !isFindBarVisible {
@@ -1578,6 +1854,15 @@ final class DocumentPane: NSObject {
     }
 
     func jumpToMatch(at index: Int) {
+        if let wv = webView {
+            wv.find(query: searchQuery, caseSensitive: isCaseSensitive, mode: .focus, targetIndex: index) { [weak self] matchIndex, total in
+                guard let self else { return }
+                self.currentMatchIndex = matchIndex
+                self.findBar.updateMatchStatus(currentIndex: matchIndex, totalMatches: total, hasQuery: true)
+                self.updateBadge()
+            }
+            return
+        }
         if pdfView != nil {
             jumpToPDFMatch(at: index)
         } else if dviView != nil {
@@ -1623,6 +1908,9 @@ final class DocumentPane: NSObject {
     }
 
     func clearSearchHighlights() {
+        if let wv = webView {
+            wv.clearFind()
+        }
         if let pv = pdfView {
             pv.highlightedSelections = nil
             pv.clearSelection()
