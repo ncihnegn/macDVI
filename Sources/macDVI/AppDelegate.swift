@@ -797,11 +797,13 @@ extension AppDelegate: NSMenuItemValidation {
         if menuItem.action == #selector(setTwoPagesMode(_:)) {
             let isTwo = keyController?.isTwoPageView ?? false
             menuItem.state = isTwo ? .on : .off
+            if keyController?.focusedPane.isWebDocument == true { return false }
             return keyController?.currentURL != nil
         }
         if menuItem.action == #selector(toggleTwoPageView(_:)) {
             let isTwo = keyController?.isTwoPageView ?? false
             menuItem.state = isTwo ? .on : .off
+            if keyController?.focusedPane.isWebDocument == true { return false }
             return keyController?.currentURL != nil
         }
         if menuItem.action == #selector(openSideBySide(_:)) {
@@ -828,6 +830,12 @@ extension AppDelegate: NSMenuItemValidation {
             let current = AppSettings.shared.svgBackgroundStyle.rawValue
             menuItem.state = ((menuItem.representedObject as? String) == current) ? .on : .off
             return keyController?.focusedPane.isSVGDocument ?? false
+        }
+        if menuItem.action == #selector(goToPage(_:)) || menuItem.action == #selector(jumpToTeXSource(_:)) {
+            return keyController?.currentURL != nil && keyController?.focusedPane.isWebDocument == false
+        }
+        if menuItem.action == #selector(fitHeight(_:)) || menuItem.action == #selector(zoomToFitHeight(_:)) {
+            return keyController?.currentURL != nil && keyController?.focusedPane.isMarkdownDocument == false
         }
         return true
     }
