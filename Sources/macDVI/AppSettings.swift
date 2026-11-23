@@ -31,6 +31,20 @@ enum SyncTeXHighlightColor: String, CaseIterable {
     }
 }
 
+enum SVGBackgroundStyle: String, CaseIterable {
+    case white
+    case checkerboard
+    case dark
+
+    var displayName: String {
+        switch self {
+        case .white: return "White"
+        case .checkerboard: return "Checkerboard"
+        case .dark: return "Dark"
+        }
+    }
+}
+
 final class AppSettings {
     static let shared = AppSettings()
 
@@ -43,6 +57,7 @@ final class AppSettings {
         static let customEditorCommand = "macDVI.customEditorCommand"
         static let highlightColor = "macDVI.synctexHighlightColor"
         static let highlightDuration = "macDVI.synctexHighlightDuration"
+        static let svgBackground = "macDVI.svgBackgroundStyle"
     }
 
     init() {
@@ -52,7 +67,8 @@ final class AppSettings {
             Keys.selectedEditor: TeXEditorChoice.auto.rawValue,
             Keys.customEditorCommand: "",
             Keys.highlightColor: SyncTeXHighlightColor.blue.rawValue,
-            Keys.highlightDuration: 2.0
+            Keys.highlightDuration: 2.0,
+            Keys.svgBackground: SVGBackgroundStyle.white.rawValue
         ])
     }
 
@@ -130,6 +146,17 @@ final class AppSettings {
         }
         set {
             UserDefaults.standard.set(newValue, forKey: Keys.highlightDuration)
+            postChange()
+        }
+    }
+
+    var svgBackgroundStyle: SVGBackgroundStyle {
+        get {
+            let raw = UserDefaults.standard.string(forKey: Keys.svgBackground) ?? ""
+            return SVGBackgroundStyle(rawValue: raw) ?? .white
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: Keys.svgBackground)
             postChange()
         }
     }

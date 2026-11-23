@@ -228,6 +228,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         keyController?.lastPage(sender)
     }
 
+    @objc func selectSVGBackgroundStyle(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let style = SVGBackgroundStyle(rawValue: raw) else { return }
+        AppSettings.shared.svgBackgroundStyle = style
+        keyController?.focusedPane.webView?.applyBackground()
+    }
+
     @objc func goToPage(_ sender: Any?) {
         keyController?.goToPage(sender)
     }
@@ -430,6 +437,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         viewMenu.addItem(actualSizeItem)
         viewMenu.addItem(fitWidthItem)
         viewMenu.addItem(fitHeightItem)
+
+        viewMenu.addItem(.separator())
+        let svgBackgroundItem = NSMenuItem(title: "SVG Background", action: nil, keyEquivalent: "")
+        let svgBackgroundSubmenu = NSMenu(title: "SVG Background")
+        for style in SVGBackgroundStyle.allCases {
+            let item = NSMenuItem(
+                title: style.displayName,
+                action: #selector(selectSVGBackgroundStyle(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = style.rawValue
+            item.state = (AppSettings.shared.svgBackgroundStyle == style) ? .on : .off
+            svgBackgroundSubmenu.addItem(item)
+        }
+        svgBackgroundItem.submenu = svgBackgroundSubmenu
+        viewMenu.addItem(svgBackgroundItem)
 
         viewMenu.addItem(.separator())
         let singlePageItem = NSMenuItem(title: "Single Page", action: #selector(setSinglePageMode(_:)), keyEquivalent: "1")
@@ -799,6 +823,11 @@ extension AppDelegate: NSMenuItemValidation {
         }
         if menuItem.action == #selector(previousPage(_:)) {
             return canGoPreviousPage
+        }
+        if menuItem.action == #selector(selectSVGBackgroundStyle(_:)) {
+            let current = AppSettings.shared.svgBackgroundStyle.rawValue
+            menuItem.state = ((menuItem.representedObject as? String) == current) ? .on : .off
+            return keyController?.focusedPane.isSVGDocument ?? false
         }
         return true
     }
