@@ -17,6 +17,9 @@ let package = Package(
     products: [
         .executable(name: "macDVI", targets: ["macDVI"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/swiftlang/swift-markdown.git", from: "0.5.0")
+    ],
     targets: [
         .systemLibrary(
             name: "CPostScript",
@@ -24,7 +27,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "macDVI",
-            dependencies: ["CPostScript"],
+            dependencies: [
+                "CPostScript",
+                .product(name: "Markdown", package: "swift-markdown")
+            ],
             linkerSettings: [
                 .unsafeFlags([
                     "-Xlinker",
@@ -36,7 +42,10 @@ let package = Package(
         ),
         .testTarget(
             name: "macDVITests",
-            dependencies: ["macDVI"]
+            dependencies: [
+                "macDVI",
+                .product(name: "Markdown", package: "swift-markdown")
+            ]
         )
     ]
 )
