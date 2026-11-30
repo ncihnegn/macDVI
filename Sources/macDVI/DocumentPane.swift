@@ -198,6 +198,7 @@ final class DocumentPane: NSObject {
         titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
         titleLabel.textColor = .secondaryLabelColor
         titleLabel.lineBreakMode = .byTruncatingMiddle
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         pageBadge.translatesAutoresizingMaskIntoConstraints = false
         pageBadge.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
@@ -253,6 +254,7 @@ final class DocumentPane: NSObject {
         warningLabel.font = .systemFont(ofSize: 11, weight: .medium)
         warningLabel.textColor = .labelColor
         warningLabel.lineBreakMode = .byTruncatingTail
+        warningLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         closeWarningButton.translatesAutoresizingMaskIntoConstraints = false
         closeWarningButton.bezelStyle = .inline
