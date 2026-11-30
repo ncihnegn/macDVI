@@ -12,6 +12,14 @@ struct PDFConversion {
     let pdfURL: URL
     let converterName: String
     let log: String
+    let warnings: [String]
+
+    init(pdfURL: URL, converterName: String, log: String, warnings: [String] = []) {
+        self.pdfURL = pdfURL
+        self.converterName = converterName
+        self.log = log
+        self.warnings = warnings
+    }
 }
 
 struct DVIDocumentLoadError: LocalizedError {
@@ -93,7 +101,16 @@ enum DVIDocumentLoader {
                     conversionMessage: "No conversion available for PDF"
                 )
             }
-            return .pdf(PDFConversion(pdfURL: url, converterName: "PDFKit", log: ""))
+            let resolution = PDFFontResolver.resolveAndPrepare(
+                pdfURL: url,
+                isEncrypted: document.isEncrypted || document.isLocked
+            )
+            return .pdf(PDFConversion(
+                pdfURL: resolution.pdfURL,
+                converterName: "PDFKit",
+                log: "",
+                warnings: resolution.warnings
+            ))
         }
 
         if isSVG(url: url) {

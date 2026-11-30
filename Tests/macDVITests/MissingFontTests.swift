@@ -320,4 +320,125 @@ final class MissingFontTests: XCTestCase {
         XCTAssertEqual(warnings.count, 1)
         XCTAssertTrue(warnings[0].contains("NonExistentFontXYZ987"))
     }
+
+    // MARK: - PDF font resolver tests
+
+    private func countDarkPixels(inPDFAt url: URL) -> Int {
+        guard let doc = CGPDFDocument(url as CFURL),
+              let page = doc.page(at: 1) else {
+            return -1
+        }
+        let w = 200, h = 100
+        var buf = [UInt8](repeating: 255, count: w * h * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &buf,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return -2
+        }
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.drawPDFPage(page)
+        var dark = 0
+        for i in stride(from: 0, to: buf.count, by: 4) {
+            if buf[i] < 200 || buf[i + 1] < 200 || buf[i + 2] < 200 {
+                dark += 1
+            }
+        }
+        return dark
+    }
+
+    func testPDFBase14FontResolvesWithoutWarning() throws {
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        try createMinimalPDF(fontName: "Helvetica", subtype: "Type1", includeFontDescriptor: false).write(to: tempURL)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let result = PDFFontResolver.resolveAndPrepare(pdfURL: tempURL)
+        XCTAssertEqual(result.pdfURL, tempURL)
+        XCTAssertTrue(result.resolvedSystemFonts.contains("Helvetica"))
+        XCTAssertTrue(result.unresolvedFonts.isEmpty)
+        XCTAssertTrue(result.warnings.isEmpty)
+        XCTAssertGreaterThan(countDarkPixels(inPDFAt: result.pdfURL), 100)
+    }
+
+    func testPDFSystemTrueTypeFontResolvesWithoutWarning() throws {
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        try createMinimalPDF(fontName: "Menlo-Regular", subtype: "TrueType", includeFontDescriptor: false).write(to: tempURL)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let result = PDFFontResolver.resolveAndPrepare(pdfURL: tempURL)
+        XCTAssertEqual(result.pdfURL, tempURL)
+        XCTAssertTrue(result.resolvedSystemFonts.contains("Menlo-Regular"))
+        XCTAssertTrue(result.unresolvedFonts.isEmpty)
+        XCTAssertGreaterThan(countDarkPixels(inPDFAt: result.pdfURL), 100)
+    }
+
+    func testPDFUnresolvableFontProducesWarning() throws {
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        try createMinimalPDF(fontName: "NonExistentFontXYZ987", subtype: "Type1").write(to: tempURL)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let result = PDFFontResolver.resolveAndPrepare(pdfURL: tempURL)
+        XCTAssertEqual(result.pdfURL, tempURL)
+        XCTAssertEqual(result.unresolvedFonts, ["NonExistentFontXYZ987"])
+        XCTAssertEqual(result.warnings.count, 1)
+        XCTAssertTrue(result.warnings[0].contains("NonExistentFontXYZ987"))
+
+        let loadResult = try DVIDocumentLoader.load(url: tempURL)
+        if case .pdf(let conversion) = loadResult {
+            XCTAssertEqual(conversion.warnings, result.warnings)
+        } else {
+            XCTFail("Expected PDF load result")
+        }
+    }
+
+    func testPDFTeXLiveOpenTypeFontRegistersAndRenders() throws {
+        guard PDFFontResolver.resolveTeXLiveFontURL(named: "LMRoman10-Regular") != nil else {
+            throw XCTSkip("TeX Live LMRoman10-Regular.otf not installed on this machine")
+        }
+
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        try createMinimalPDF(fontName: "LMRoman10-Regular", subtype: "TrueType", includeFontDescriptor: false).write(to: tempURL)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let result = PDFFontResolver.resolveAndPrepare(pdfURL: tempURL)
+        XCTAssertEqual(result.pdfURL, tempURL)
+        XCTAssertTrue(result.resolvedTeXLiveFonts.contains("LMRoman10-Regular"))
+        XCTAssertTrue(result.unresolvedFonts.isEmpty)
+        XCTAssertGreaterThan(countDarkPixels(inPDFAt: result.pdfURL), 100)
+    }
+
+    func testPDFTeXLiveType1FontEmbedsAndRenders() throws {
+        guard PDFFontResolver.resolveTeXLiveFontURL(named: "CMR10") != nil,
+              PostScriptToPDFConverter.findGhostscript() != nil else {
+            throw XCTSkip("TeX Live cmr10.pfb or Ghostscript not installed on this machine")
+        }
+
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        try createMinimalPDF(fontName: "CMR10", subtype: "Type1", includeFontDescriptor: true, flags: 4).write(to: tempURL)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        // Before resolution, CMR10 is reported as non-embedded.
+        XCTAssertEqual(PDFFontInspector.nonEmbeddedFontNames(in: tempURL), ["CMR10"])
+
+        let result = PDFFontResolver.resolveAndPrepare(pdfURL: tempURL)
+        defer {
+            if result.pdfURL != tempURL {
+                try? FileManager.default.removeItem(at: result.pdfURL.deletingLastPathComponent())
+            }
+        }
+        XCTAssertNotEqual(result.pdfURL, tempURL)
+        XCTAssertTrue(result.resolvedTeXLiveFonts.contains("CMR10"))
+        XCTAssertTrue(result.unresolvedFonts.isEmpty)
+        XCTAssertTrue(result.warnings.isEmpty)
+        // After Ghostscript embedding, the output PDF has no non-embedded fonts left and renders full glyphs.
+        XCTAssertTrue(PDFFontInspector.nonEmbeddedFontNames(in: result.pdfURL).isEmpty)
+        XCTAssertGreaterThan(countDarkPixels(inPDFAt: result.pdfURL), 500)
+    }
 }

@@ -62,7 +62,7 @@ enum PostScriptToPDFConverter {
         return PDFConversion(pdfURL: outputURL, converterName: "Ghostscript", log: "")
     }
 
-    private static func findGhostscript() -> String? {
+    static func findGhostscript() -> String? {
         let commonDirectories = [
             "/Library/TeX/texbin",
             "/opt/homebrew/bin",

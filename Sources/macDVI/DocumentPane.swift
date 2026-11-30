@@ -610,6 +610,7 @@ final class DocumentPane: NSObject {
             showPDF(
                 url: conversion.pdfURL,
                 originalURL: originalURL,
+                warnings: conversion.warnings,
                 initialPosition: initialPosition,
                 initialPage: initialPage,
                 initialZoom: initialZoom,
@@ -772,6 +773,7 @@ final class DocumentPane: NSObject {
     private func showPDF(
         url: URL,
         originalURL: URL,
+        warnings: [String] = [],
         initialPosition: Double? = nil,
         initialPage: Int? = nil,
         initialZoom: CGFloat? = nil,
@@ -845,11 +847,10 @@ final class DocumentPane: NSObject {
         pinToContainer(pv)
         contentContainer.layoutSubtreeIfNeeded()
 
-        // Fonts the PDF only names but does not embed have no glyphs to draw,
-        // so their text silently disappears; say so instead of showing blanks.
-        let nonEmbeddedFontWarnings = PDFFontInspector.nonEmbeddedFontWarnings(in: url)
-        if !nonEmbeddedFontWarnings.isEmpty {
-            showWarnings(nonEmbeddedFontWarnings)
+        // Show warnings for any non-embedded fonts that could not be resolved
+        // from system fonts or TeX Live.
+        if !warnings.isEmpty {
+            showWarnings(warnings)
         }
 
         let targetIndex: Int
