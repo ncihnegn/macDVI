@@ -257,4 +257,67 @@ final class MissingFontTests: XCTestCase {
         XCTAssertEqual(pane.syncButton.imagePosition, .noImage)
         XCTAssertTrue(pane.syncButton.title.contains("Lock Sync"))
     }
+
+    // MARK: - PDF non-embedded font warning tests
+
+    private func createMinimalPDF(
+        fontName: String,
+        subtype: String = "Type1",
+        includeFontDescriptor: Bool = true,
+        flags: Int = 4
+    ) -> Data {
+        let stream = "BT /F1 36 Tf 20 30 Td (Hello) Tj ET\n"
+        var objs: [String] = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        ]
+        if includeFontDescriptor {
+            objs.append("<< /Type /Font /Subtype /\(subtype) /BaseFont /\(fontName) /FirstChar 32 /LastChar 122 /FontDescriptor 6 0 R >>")
+        } else {
+            objs.append("<< /Type /Font /Subtype /\(subtype) /BaseFont /\(fontName) >>")
+        }
+        objs.append("<< /Length \(stream.utf8.count) >>\nstream\n\(stream)endstream")
+        if includeFontDescriptor {
+            objs.append("<< /Type /FontDescriptor /FontName /\(fontName) /Flags \(flags) /FontBBox [-251 -250 1009 969] /ItalicAngle 0 /Ascent 694 /Descent -194 /CapHeight 683 /StemV 69 >>")
+        }
+
+        var pdf = "%PDF-1.4\n"
+        var offsets: [Int] = []
+        for (idx, body) in objs.enumerated() {
+            offsets.append(pdf.utf8.count)
+            pdf += "\(idx + 1) 0 obj\n\(body)\nendobj\n"
+        }
+        let xref = pdf.utf8.count
+        pdf += "xref\n0 \(objs.count + 1)\n0000000000 65535 f \n"
+        for off in offsets {
+            pdf += String(format: "%010d 00000 n \n", off)
+        }
+        pdf += "trailer\n<< /Size \(objs.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        return Data(pdf.utf8)
+    }
+
+    func testPDFBase14AndSystemFontsDoNotProduceFalsePositiveWarnings() throws {
+        for (fontName, subtype) in [("Times-Roman", "Type1"), ("Helvetica", "Type1"), ("Menlo-Regular", "TrueType")] {
+            let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+            try createMinimalPDF(fontName: fontName, subtype: subtype, includeFontDescriptor: false).write(to: tempURL)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+
+            XCTAssertEqual(PDFFontInspector.nonEmbeddedFontNames(in: tempURL), [fontName])
+            XCTAssertTrue(
+                PDFFontInspector.nonEmbeddedFontWarnings(in: tempURL).isEmpty,
+                "Expected no false-positive warning for \(fontName)"
+            )
+        }
+    }
+
+    func testPDFMissingNonSystemFontProducesWarning() throws {
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        try createMinimalPDF(fontName: "NonExistentFontXYZ987", subtype: "Type1").write(to: tempURL)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let warnings = PDFFontInspector.nonEmbeddedFontWarnings(in: tempURL)
+        XCTAssertEqual(warnings.count, 1)
+        XCTAssertTrue(warnings[0].contains("NonExistentFontXYZ987"))
+    }
 }
