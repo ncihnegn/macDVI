@@ -160,8 +160,10 @@ final class OutlineFontProvider {
 
         if definition.isNative {
             // Try loading by PostScript or Family name via CoreText
-            let cleanName = definition.name.components(separatedBy: "/").first ?? definition.name
-            if let font = try? OutlineFont(postScriptName: cleanName) {
+            let cleanName = URL(fileURLWithPath: definition.name)
+                .deletingPathExtension()
+                .lastPathComponent
+            if !cleanName.isEmpty, let font = try? OutlineFont(postScriptName: cleanName) {
                 cache[key] = font
                 return font
             }
@@ -172,6 +174,10 @@ final class OutlineFontProvider {
     }
 
     private func fontURL(for definition: DVIFontDefinition) -> URL? {
+        if let url = recordedFilePath(for: definition.name) {
+            return url
+        }
+
         for url in localCandidateURLs(for: definition) where FileManager.default.fileExists(atPath: url.path) {
             return url
         }
@@ -185,6 +191,21 @@ final class OutlineFontProvider {
             if let url = locatedURL(fileName: fileName) {
                 return url
             }
+        }
+        return nil
+    }
+
+    /// XeTeX records the resolved font file as the native font name, commonly an
+    /// absolute path such as `/usr/local/texlive/2026/.../lmroman10-regular.otf`.
+    /// Such a name is a literal file, not a TeX name to shroud or extend.
+    private func recordedFilePath(for name: String) -> URL? {
+        guard name.contains("/") else { return nil }
+        var candidates = [name]
+        if URL(fileURLWithPath: name).pathExtension.isEmpty {
+            candidates += ["\(name).otf", "\(name).ttf", "\(name).pfb", "\(name).pfa"]
+        }
+        for candidate in candidates where FileManager.default.isReadableFile(atPath: candidate) {
+            return URL(fileURLWithPath: candidate)
         }
         return nil
     }
@@ -242,6 +263,19 @@ final class OutlineFontProvider {
         return mapEntries?[fontName.lowercased()]
     }
 
+    /// Slant and horizontal scaling requested by this font's dvips map entry
+    /// (`<value> SlantFont` / `<value> ExtendFont`). fontinst's oblique metrics
+    /// (`*o8r`) reuse the upright outlines and rely on this to look italic.
+    func mapTransform(for definition: DVIFontDefinition?) -> (slant: CGFloat, extend: CGFloat) {
+        guard let definition else { return (0, 1) }
+        var entry = mapEntry(for: definition.name)
+        if entry == nil, !definition.texName.isEmpty, definition.texName != definition.name {
+            entry = mapEntry(for: definition.texName)
+        }
+        guard let entry else { return (0, 1) }
+        return (CGFloat(entry.slant ?? 0), CGFloat(entry.extend ?? 1))
+    }
+
     static func sharedMapEntries() -> [String: FontMapEntry] {
         FontMapLoader.loadEntries()
     }
@@ -250,6 +284,10 @@ final class OutlineFontProvider {
 struct FontMapEntry {
     let postScriptName: String
     let fileName: String
+    /// dvips `SlantFont` factor, e.g. fontinst's synthesized obliques.
+    var slant: Double? = nil
+    /// dvips `ExtendFont` factor.
+    var extend: Double? = nil
 }
 
 private enum FontMapLoader {
@@ -304,10 +342,28 @@ private enum FontMapLoader {
 
         let fileName = fileToken
             .trimmingCharacters(in: CharacterSet(charactersIn: "<>[]"))
+
+        let slant = optionValue(named: "slantfont", in: tokens)
+        let extend = optionValue(named: "extendfont", in: tokens)
+
         return (
             key: tokens[0].lowercased(),
-            value: FontMapEntry(postScriptName: tokens[1], fileName: fileName)
+            value: FontMapEntry(postScriptName: tokens[1], fileName: fileName, slant: slant, extend: extend)
         )
+    }
+
+    /// Value preceding `option` inside the quoted transformation options.
+    /// For `ierko8r ... " .228 SlantFont TeXBase1Encoding ReEncodeFont "`
+    /// that is the factor `0.228`.
+    private static func optionValue(named option: String, in tokens: [String]) -> Double? {
+        for token in tokens.dropFirst(2) {
+            let words = token.split(whereSeparator: { $0.isWhitespace })
+            for (index, word) in words.enumerated() where word.lowercased() == option {
+                guard index > 0, let value = Double(words[index - 1]) else { continue }
+                return value
+            }
+        }
+        return nil
     }
 
     private static func tokenize(_ line: String) -> [String] {

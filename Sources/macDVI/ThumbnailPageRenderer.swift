@@ -304,9 +304,15 @@ enum ThumbnailPageRenderer {
             let x = CGFloat(glyph.x) * zoom
             let baseline = CGFloat(glyph.baselineY) * zoom
             let scale = max(CGFloat(glyph.fontSize) * zoom / CGFloat(outlineFont.unitsPerEm), 0.001)
+            // Oblique shapes synthesized by the dvips map (SlantFont / ExtendFont).
+            let mapTransform = type1FontProvider.mapTransform(for: definition)
             context.saveGState()
             context.translateBy(x: x, y: baseline)
-            context.scaleBy(x: scale, y: -scale)
+            context.scaleBy(x: scale * mapTransform.extend, y: -scale)
+            if mapTransform.slant != 0 {
+                // Positive SlantFont leans the glyphs to the right; the context is y-flipped.
+                context.concatenate(CGAffineTransform(1, 0, mapTransform.slant, 1, 0, 0))
+            }
             context.addPath(glyphPath)
             context.setFillColor(cgColor(from: glyph.color))
             context.fillPath()
@@ -429,6 +435,8 @@ enum ThumbnailPageRenderer {
             context.translateBy(x: gx, y: gy)
             var transform = CGAffineTransform.identity.scaledBy(x: scale * extend, y: -scale)
             if slant != 0 {
+                // Matches the on-screen path: the native slant takes the opposite shear
+                // here (see the note in draw(nativeGlyphArray:)).
                 transform = transform.concatenating(CGAffineTransform(1, 0, -slant, 1, 0, 0))
             }
             context.concatenate(transform)

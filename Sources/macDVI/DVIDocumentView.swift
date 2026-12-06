@@ -583,6 +583,9 @@ final class DVIDocumentView: NSView {
                 var transform = CGAffineTransform.identity
                 transform = transform.scaledBy(x: scale * extend, y: -scale)
                 if slant != 0 {
+                    // XeTeX keeps `slant=` as written, but this y-flipped space needs the
+                    // opposite shear (measured: native slant 0.4 -> stem dx/dy -0.396 here
+                    // vs -0.395 in xetex's PDF). Do not copy the map-entry sign here.
                     transform = transform.concatenating(CGAffineTransform(1, 0, -slant, 1, 0, 0))
                 }
                 context.concatenate(transform)
@@ -613,7 +616,7 @@ final class DVIDocumentView: NSView {
         if let definition,
            let outlineFont = type1FontProvider?.font(for: definition),
            let glyphPath = outlinePath(for: glyph, font: outlineFont, texName: texName) {
-            draw(type1Path: glyphPath, font: outlineFont, glyph: glyph, in: pageRect)
+            draw(type1Path: glyphPath, font: outlineFont, glyph: glyph, definition: definition, in: pageRect)
             return
         }
 
@@ -804,15 +807,27 @@ final class DVIDocumentView: NSView {
         return nil
     }
 
-    private func draw(type1Path: CGPath, font: Type1Font, glyph: DVIGlyph, in pageRect: NSRect) {
+    private func draw(
+        type1Path: CGPath,
+        font: Type1Font,
+        glyph: DVIGlyph,
+        definition: DVIFontDefinition?,
+        in pageRect: NSRect
+    ) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let x = pageRect.minX + CGFloat(glyph.x) * zoom
         let baseline = pageRect.minY + CGFloat(glyph.baselineY) * zoom
         let scale = max(CGFloat(glyph.fontSize) * zoom / CGFloat(font.unitsPerEm), 0.001)
+        // Oblique shapes synthesized by the dvips map (SlantFont / ExtendFont).
+        let mapTransform = type1FontProvider?.mapTransform(for: definition) ?? (slant: 0, extend: 1)
 
         context.saveGState()
         context.translateBy(x: x, y: baseline)
-        context.scaleBy(x: scale, y: -scale)
+        context.scaleBy(x: scale * mapTransform.extend, y: -scale)
+        if mapTransform.slant != 0 {
+            // Positive SlantFont leans the glyphs to the right; the context is y-flipped.
+            context.concatenate(CGAffineTransform(1, 0, mapTransform.slant, 1, 0, 0))
+        }
         context.addPath(type1Path)
         context.setFillColor(NSColor(dviColor: glyph.color).cgColor)
         context.fillPath()
