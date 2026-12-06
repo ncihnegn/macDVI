@@ -1,7 +1,11 @@
 import Foundation
 
 enum TeXFileLocator {
-    private static var cache: [String: String?] = [:]
+    private static var cache: [String: String] = [:]
+    /// Names already known not to resolve, so a miss is not re-queried (each
+    /// `kpsewhich` spawn costs ~66 ms, and a PDF font lookup probes several
+    /// candidate file names per font).
+    private static var knownMissing: Set<String> = []
     private static var lsRIndexCache: [String: String]?
     private static var _allowSubprocessLookup: Bool = true
     private static let lock = NSLock()
@@ -89,6 +93,10 @@ enum TeXFileLocator {
             lock.unlock()
             return cached
         }
+        if knownMissing.contains(fileName) {
+            lock.unlock()
+            return nil
+        }
         lock.unlock()
 
         for dir in standardSearchDirectories {
@@ -108,10 +116,17 @@ enum TeXFileLocator {
             return indexed
         }
 
-        let result = allowSubprocessLookup ? runKpsewhich(arguments: [fileName]) : nil
+        // Only a real `kpsewhich` miss is authoritative; a lookup suppressed by
+        // the subprocess switch must stay retryable.
+        let canUseSubprocess = allowSubprocessLookup
+        let result = canUseSubprocess ? runKpsewhich(arguments: [fileName]) : nil
 
         lock.lock()
-        cache[fileName] = result
+        if let result {
+            cache[fileName] = result
+        } else if canUseSubprocess {
+            knownMissing.insert(fileName)
+        }
         lock.unlock()
         return result
     }
@@ -135,6 +150,10 @@ enum TeXFileLocator {
         if let cached = cache[cacheKey] {
             lock.unlock()
             return cached
+        }
+        if knownMissing.contains(cacheKey) {
+            lock.unlock()
+            return nil
         }
         lock.unlock()
 
@@ -193,10 +212,15 @@ enum TeXFileLocator {
         }
 
         let formatArg = "--format=\(format)"
-        let result = allowSubprocessLookup ? runKpsewhich(arguments: [formatArg, fileName]) : nil
+        let canUseSubprocess = allowSubprocessLookup
+        let result = canUseSubprocess ? runKpsewhich(arguments: [formatArg, fileName]) : nil
 
         lock.lock()
-        cache[cacheKey] = result
+        if let result {
+            cache[cacheKey] = result
+        } else if canUseSubprocess {
+            knownMissing.insert(cacheKey)
+        }
         lock.unlock()
         return result
     }
@@ -207,7 +231,7 @@ enum TeXFileLocator {
 
         lock.lock()
         for name in fileNames {
-            if cache.keys.contains(name) { continue }
+            if cache[name] != nil || knownMissing.contains(name) { continue }
             var foundPath: String?
             for dir in standardSearchDirectories {
                 let candidate = dir.appendingPathComponent(name)
@@ -268,7 +292,7 @@ enum TeXFileLocator {
             if let found = resolvedMap[requested] ?? resolvedMap[requested.lowercased()] {
                 cache[requested] = found
             } else {
-                cache[requested] = nil
+                knownMissing.insert(requested)
             }
         }
         lock.unlock()
@@ -380,6 +404,7 @@ enum TeXFileLocator {
         let texliveRoot = "/usr/local/texlive"
         if let subdirs = try? fm.contentsOfDirectory(atPath: texliveRoot) {
             for sub in subdirs.sorted().reversed() {
+                lsRFiles.append("\(texliveRoot)/\(sub)/ls-R")
                 lsRFiles.append("\(texliveRoot)/\(sub)/texmf-var/ls-R")
                 lsRFiles.append("\(texliveRoot)/\(sub)/texmf-dist/ls-R")
                 for kind in ["pk", "gf", "tfm"] {

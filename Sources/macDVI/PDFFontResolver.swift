@@ -1,4 +1,5 @@
 import CoreText
+import CryptoKit
 import Foundation
 import PDFKit
 
@@ -116,7 +117,7 @@ enum PDFFontResolver {
         var outputPDFURL = pdfURL
         if !fontsToEmbed.isEmpty {
             if !isEncrypted,
-               let embeddedURL = embedFontsWithGhostscript(inputURL: pdfURL, fontFilesByName: fontsToEmbed) {
+               let embeddedURL = cachedOrEmbeddedPDF(inputURL: pdfURL, fontFilesByName: fontsToEmbed) {
                 outputPDFURL = embeddedURL
                 for name in fontsToEmbed.keys {
                     if embedOriginIsTeX[name] == true {
@@ -279,6 +280,131 @@ enum PDFFontResolver {
         }
 
         return false
+    }
+
+    // MARK: - Embedding cache
+
+    /// Ghostscript re-emits the whole document, which costs about a second for a
+    /// few hundred pages. The output depends only on the input bytes, the font
+    /// programs being embedded, and the converter itself, so it is kept on disk
+    /// and reused across launches: reopening an unchanged file (or reloading a
+    /// sibling pane) is a cache hit, while an edited document is a miss.
+    private static let embeddingCacheMaxAge: TimeInterval = 30 * 24 * 60 * 60
+
+    private static func cachedOrEmbeddedPDF(inputURL: URL, fontFilesByName: [String: URL]) -> URL? {
+        let cachedURL = embeddingCacheURL(for: inputURL, fontFilesByName: fontFilesByName)
+        if let cachedURL, isUsableCachedPDF(at: cachedURL) {
+            touchCacheEntry(at: cachedURL)
+            return cachedURL
+        }
+
+        guard let embeddedURL = embedFontsWithGhostscript(
+            inputURL: inputURL,
+            fontFilesByName: fontFilesByName
+        ) else {
+            return nil
+        }
+
+        guard let cachedURL else { return embeddedURL }
+
+        let fileManager = FileManager.default
+        do {
+            try fileManager.createDirectory(
+                at: cachedURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            // Another pane may have produced the same entry concurrently; either
+            // copy is equivalent, so replace rather than fail.
+            if fileManager.fileExists(atPath: cachedURL.path) {
+                try? fileManager.removeItem(at: cachedURL)
+            }
+            try fileManager.moveItem(at: embeddedURL, to: cachedURL)
+            try? fileManager.removeItem(at: embeddedURL.deletingLastPathComponent())
+            pruneEmbeddingCache(keeping: cachedURL.deletingLastPathComponent())
+            return cachedURL
+        } catch {
+            return embeddedURL
+        }
+    }
+
+    private static func embeddingCacheDirectory() -> URL? {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return caches
+            .appendingPathComponent("macDVI", isDirectory: true)
+            .appendingPathComponent("EmbeddedFonts", isDirectory: true)
+    }
+
+    private static func embeddingCacheURL(for inputURL: URL, fontFilesByName: [String: URL]) -> URL? {
+        guard let directory = embeddingCacheDirectory() else { return nil }
+        return directory
+            .appendingPathComponent(embeddingCacheKey(inputURL: inputURL, fontFilesByName: fontFilesByName), isDirectory: true)
+            .appendingPathComponent(inputURL.deletingPathExtension().lastPathComponent)
+            .appendingPathExtension("pdf")
+    }
+
+    private static func embeddingCacheKey(inputURL: URL, fontFilesByName: [String: URL]) -> String {
+        var components = ["v1", fileIdentity(of: inputURL), ghostscriptIdentity()]
+        for (name, url) in fontFilesByName.sorted(by: { $0.key < $1.key }) {
+            components.append("\(name)|\(fileIdentity(of: url))")
+        }
+        let digest = SHA256.hash(data: Data(components.joined(separator: "\n").utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func fileIdentity(of url: URL) -> String {
+        let path = url.standardizedFileURL.path
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              let size = attributes[.size] as? NSNumber else {
+            return path
+        }
+        let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return "\(path)|\(size.intValue)|\(Int(modified))"
+    }
+
+    private static func ghostscriptIdentity() -> String {
+        guard let ghostscript = PostScriptToPDFConverter.findGhostscript() else {
+            return "no-ghostscript"
+        }
+        return fileIdentity(of: URL(fileURLWithPath: ghostscript))
+    }
+
+    private static func isUsableCachedPDF(at url: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path),
+              let document = PDFDocument(url: url) else {
+            return false
+        }
+        return document.pageCount > 0
+    }
+
+    private static func touchCacheEntry(at url: URL) {
+        let now = Date()
+        try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: url.path)
+        try? FileManager.default.setAttributes(
+            [.modificationDate: now],
+            ofItemAtPath: url.deletingLastPathComponent().path
+        )
+    }
+
+    private static func pruneEmbeddingCache(keeping directory: URL) {
+        let fileManager = FileManager.default
+        guard let root = embeddingCacheDirectory(),
+              let entries = try? fileManager.contentsOfDirectory(
+                at: root,
+                includingPropertiesForKeys: [.contentModificationDateKey]
+              ) else {
+            return
+        }
+        let cutoff = Date().addingTimeInterval(-embeddingCacheMaxAge)
+        let keep = directory.standardizedFileURL.path
+        for entry in entries where entry.standardizedFileURL.path != keep {
+            let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]))?
+                .contentModificationDate ?? .distantPast
+            if modified < cutoff {
+                try? fileManager.removeItem(at: entry)
+            }
+        }
     }
 
     // MARK: - Ghostscript font embedding
