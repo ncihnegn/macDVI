@@ -120,6 +120,15 @@ enum WebDocumentHTML {
         th { background: rgba(255,255,255,0.07); }
         table.frontmatter th { color: #a0a0a8; }
     }
+    @media print {
+        html, body { background: #ffffff !important; color: #000000 !important; }
+        body { max-width: none; padding: 0; }
+        a { color: #000000; text-decoration: underline; }
+        pre, th { background: #f2f2f2 !important; }
+        .math-display { overflow: visible; }
+        h2, h3, h4, h5, h6 { break-after: avoid; }
+        pre, blockquote, table, img { break-inside: avoid; }
+    }
     """
 
     static let svgCSS = """
@@ -152,6 +161,18 @@ enum WebDocumentHTML {
     body.bg-checkerboard .sheet { background: transparent; }
     body.bg-dark .sheet { background: #111113; box-shadow: none; }
     .sheet > svg { display: block; width: 100%; height: 100%; }
+    @media print {
+        html, body { background: #ffffff !important; }
+        body { display: block; }
+        .sheet {
+            max-width: 100% !important;
+            height: auto !important;
+            margin: 0 auto;
+            box-shadow: none;
+            overflow: visible;
+        }
+        .sheet > svg { width: 100% !important; height: auto !important; }
+    }
     """
 }
 

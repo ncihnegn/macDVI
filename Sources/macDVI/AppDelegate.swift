@@ -132,6 +132,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         keyController?.reloadCurrentDocument(sender)
     }
 
+    @objc func printDocument(_ sender: Any?) {
+        keyController?.printCurrentDocument(sender)
+    }
+
     @objc func openSideBySide(_ sender: Any?) {
         keyController?.openSideBySide(sender)
     }
@@ -377,6 +381,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let reloadItem = NSMenuItem(title: "Reload Document", action: #selector(reloadDocument(_:)), keyEquivalent: "r")
         reloadItem.target = self
         fileMenu.addItem(reloadItem)
+
+        let printItem = NSMenuItem(title: "Print…", action: #selector(printDocument(_:)), keyEquivalent: "p")
+        printItem.target = self
+        fileMenu.addItem(printItem)
 
         fileMenu.addItem(.separator())
         fileMenu.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
@@ -787,6 +795,9 @@ extension AppDelegate: NSMenuDelegate {
 extension AppDelegate: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(reloadDocument(_:)) {
+            return keyController?.currentURL != nil
+        }
+        if menuItem.action == #selector(printDocument(_:)) {
             return keyController?.currentURL != nil
         }
         if menuItem.action == #selector(setSinglePageMode(_:)) {

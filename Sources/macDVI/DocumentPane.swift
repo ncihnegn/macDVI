@@ -1256,6 +1256,45 @@ final class DocumentPane: NSObject {
         }
     }
 
+    // MARK: - Printing
+
+    func printDocument() {
+        guard currentURL != nil, let window = containerView.window else {
+            NSSound.beep()
+            return
+        }
+
+        if let pv = pdfView, let document = pv.document, document.pageCount > 0 {
+            let printView = PDFPrintView(document: document)
+            let printInfo = DocumentPrinting.printInfo(forPageSize: printView.paperSize)
+            runPrintOperation(NSPrintOperation(view: printView, printInfo: printInfo), in: window)
+            return
+        }
+
+        if let dv = dviView, let document = dv.document, !document.pages.isEmpty {
+            let printView = DVIPrintView(document: document)
+            let printInfo = DocumentPrinting.printInfo(forPageSize: printView.paperSize)
+            runPrintOperation(NSPrintOperation(view: printView, printInfo: printInfo), in: window)
+            return
+        }
+
+        if let wv = webView, wv.isDocumentReady {
+            let printInfo = DocumentPrinting.webPrintInfo()
+            let operation = wv.webView.printOperation(with: printInfo)
+            operation.view?.frame = wv.webView.bounds
+            runPrintOperation(operation, in: window)
+            return
+        }
+
+        NSSound.beep()
+    }
+
+    private func runPrintOperation(_ operation: NSPrintOperation, in window: NSWindow) {
+        operation.showsPrintPanel = true
+        operation.showsProgressPanel = true
+        operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+    }
+
     // MARK: - Navigation & Zoom
 
     func zoomIn() {

@@ -290,6 +290,11 @@ final class DocumentWindowController: NSWindowController {
         }
     }
 
+    @objc func printCurrentDocument(_ sender: Any? = nil) {
+        focusedPane.printDocument()
+        updateStatusForCurrentDocument()
+    }
+
     func openSideBySide(url: URL) {
         let sec = DocumentPane()
         sec.isTwoPageView = isTwoPageView
