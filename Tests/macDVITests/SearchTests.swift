@@ -59,6 +59,32 @@ final class SearchTests: XCTestCase {
         XCTAssertEqual(matchesCaseSensitive.count, 0)
     }
 
+    func testPDFSearchReplacesHighlightsFromShorterQuery() throws {
+        let sampleURL = URL(fileURLWithPath: "Examples/sample.pdf").absoluteURL
+        guard FileManager.default.fileExists(atPath: sampleURL.path) else {
+            throw XCTSkip("Examples/sample.pdf not found")
+        }
+        let pane = DocumentPane()
+        let loaded = expectation(description: "PDF loaded")
+        pane.load(url: sampleURL) { result in
+            if case .failure(let error) = result {
+                XCTFail("Failed to load sample.pdf: \(error)")
+            }
+            loaded.fulfill()
+        }
+        waitForExpectations(timeout: 5.0)
+
+        pane.performSearch(query: "D", caseSensitive: false)
+        XCTAssertGreaterThan(pane.totalMatches, 2)
+
+        pane.performSearch(query: "DVI", caseSensitive: false)
+        XCTAssertEqual(pane.totalMatches, 2)
+
+        let highlighted = try XCTUnwrap(pane.pdfView?.highlightedSelections)
+        XCTAssertEqual(highlighted.count, 2)
+        XCTAssertTrue(highlighted.allSatisfy { $0.string == "DVI" })
+    }
+
     func testDocumentPaneSearchNavigation() throws {
         let pane = DocumentPane()
         let expectation = self.expectation(description: "Document load")

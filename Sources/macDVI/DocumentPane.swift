@@ -1810,6 +1810,10 @@ final class DocumentPane: NSObject {
             let selections = doc.findString(trimmed, withOptions: options)
             pdfMatches = selections
             dviMatches = []
+            // PDFKit only discards previously highlighted selections when the
+            // property is set to nil; assigning a new array can leave highlights
+            // from an earlier, shorter query on pages the new results don't cover.
+            pv.highlightedSelections = nil
             pv.highlightedSelections = selections
 
             if selections.isEmpty {
