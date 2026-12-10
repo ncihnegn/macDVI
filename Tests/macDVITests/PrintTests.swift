@@ -66,6 +66,24 @@ final class PrintTests: XCTestCase {
         XCTAssertEqual(view.paperSize, view.rectForPage(1).size)
     }
 
+    func testToolbarProvidesPrintItem() throws {
+        let controller = DocumentWindowController()
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        let toolbar = try XCTUnwrap(window.toolbar)
+
+        XCTAssertTrue(controller.toolbarDefaultItemIdentifiers(toolbar).contains(.printDocument))
+
+        let item = try XCTUnwrap(controller.toolbar(
+            toolbar,
+            itemForItemIdentifier: .printDocument,
+            willBeInsertedIntoToolbar: true
+        ))
+        XCTAssertEqual(item.label, "Print")
+        XCTAssertEqual(item.action, #selector(DocumentWindowController.printCurrentDocument(_:)))
+        XCTAssertFalse(controller.validateToolbarItem(item), "Print should be disabled without a document")
+    }
+
     func testPrintInfoFitsPageWithoutAddingMargins() {
         let info = DocumentPrinting.printInfo(forPageSize: CGSize(width: 612, height: 792))
 

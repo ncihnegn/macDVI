@@ -1014,11 +1014,11 @@ extension DocumentWindowController: NSMenuItemValidation {
 
 extension DocumentWindowController: NSToolbarDelegate {
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.openDocument, .reloadDocument, .openSideBySide, .syncLock, .goToPage, .pageViewMode, .search, .flexibleSpace, .zoomOut, .actualSize, .fitWidth, .fitHeight, .zoomIn, .zoomToFit]
+        [.openDocument, .reloadDocument, .printDocument, .openSideBySide, .syncLock, .goToPage, .pageViewMode, .search, .flexibleSpace, .zoomOut, .actualSize, .fitWidth, .fitHeight, .zoomIn, .zoomToFit]
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.openDocument, .openSideBySide, .syncLock, .goToPage, .pageViewMode, .search, .flexibleSpace, .zoomOut, .actualSize, .fitWidth, .fitHeight, .zoomIn]
+        [.openDocument, .printDocument, .openSideBySide, .syncLock, .goToPage, .pageViewMode, .search, .flexibleSpace, .zoomOut, .actualSize, .fitWidth, .fitHeight, .zoomIn]
     }
 
     func toolbar(
@@ -1042,6 +1042,12 @@ extension DocumentWindowController: NSToolbarDelegate {
             item.toolTip = "Reload document from disk (⌘R)"
             item.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Reload")
             item.action = #selector(reloadCurrentDocument(_:))
+        case .printDocument:
+            item.label = "Print"
+            item.paletteLabel = "Print Document"
+            item.toolTip = "Print document (⌘P)"
+            item.image = NSImage(systemSymbolName: "printer", accessibilityDescription: "Print")
+            item.action = #selector(printCurrentDocument(_:))
         case .openSideBySide:
             item.label = "Side by Side"
             item.paletteLabel = "Open Side by Side"
@@ -1130,7 +1136,7 @@ extension DocumentWindowController: NSToolbarDelegate {
 
 extension DocumentWindowController: NSToolbarItemValidation {
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
-        if item.itemIdentifier == .reloadDocument {
+        if item.itemIdentifier == .reloadDocument || item.itemIdentifier == .printDocument {
             return currentURL != nil
         }
         if item.itemIdentifier == .syncLock {
@@ -1158,6 +1164,7 @@ extension DocumentWindowController: NSWindowDelegate {
 extension NSToolbarItem.Identifier {
     static let openDocument = NSToolbarItem.Identifier("macDVI.toolbar.open")
     static let reloadDocument = NSToolbarItem.Identifier("macDVI.toolbar.reload")
+    static let printDocument = NSToolbarItem.Identifier("macDVI.toolbar.print")
     static let openSideBySide = NSToolbarItem.Identifier("macDVI.toolbar.openSideBySide")
     static let syncLock = NSToolbarItem.Identifier("macDVI.toolbar.syncLock")
     static let goToPage = NSToolbarItem.Identifier("macDVI.toolbar.goToPage")
